@@ -118,6 +118,7 @@ class WaylandGrabber:
 
 
 WindowLocator = Callable[[str], CaptureRegion]
+WindowActivator = Callable[[str], None]
 
 
 class WindowRegionGrabber:
@@ -129,18 +130,30 @@ class WindowRegionGrabber:
     region — rather than asking the window to paint itself via ``PrintWindow``/BitBlt
     — is what makes this work for OpenGL games like 0 A.D., which otherwise hand back
     black frames. The window must be visible and un-occluded; that is the accepted
-    limitation of a screen scrape.
+    limitation of a screen scrape — most commonly violated by the terminal the run
+    was launched from sitting in front of it, so the first ``grab`` raises the
+    target window to the foreground once (best-effort; Windows may decline to
+    transfer foreground focus depending on which process last had it).
 
-    The title→region lookup is injected (default: a ``win32gui`` client-rect probe)
-    so the capture path stays unit-testable without ``pywin32`` or a display.
+    The title→region lookup and the raise-to-foreground step are both injected
+    (default: ``win32gui`` probes) so the capture path stays unit-testable without
+    ``pywin32`` or a display.
     """
 
-    def __init__(self, window_title: str, *, locate: WindowLocator | None = None) -> None:
+    def __init__(
+        self,
+        window_title: str,
+        *,
+        locate: WindowLocator | None = None,
+        activate: WindowActivator | None = None,
+    ) -> None:
         if not window_title:
             raise ValueError("window_title must not be empty")
         self._title = window_title
         self._locate = locate if locate is not None else _win32_client_region
+        self._activate = activate if activate is not None else _win32_raise_window
         self._sct: Any | None = None
+        self._activated = False
 
     def _ensure_open(self) -> Any:
         if self._sct is None:
@@ -150,6 +163,9 @@ class WindowRegionGrabber:
         return self._sct
 
     def grab(self) -> RawImage:
+        if not self._activated:
+            self._activate(self._title)
+            self._activated = True
         region = self._locate(self._title)
         sct = self._ensure_open()
         return np.asarray(sct.grab(region.as_mss()))
@@ -160,9 +176,9 @@ class WindowRegionGrabber:
             self._sct = None
 
 
-def _win32_client_region(title_substr: str) -> CaptureRegion:
-    """Locate a visible top-level window whose title contains ``title_substr`` and
-    return its client area as a screen-pixel :class:`CaptureRegion` (Windows only)."""
+def _win32_find_window(title_substr: str) -> int | None:
+    """Return the hwnd of the first visible top-level window whose title contains
+    ``title_substr``, or ``None`` if none is found (Windows only)."""
 
     import win32gui
 
@@ -173,13 +189,41 @@ def _win32_client_region(title_substr: str) -> CaptureRegion:
             matches.append(hwnd)
 
     win32gui.EnumWindows(_collect, None)
-    if not matches:
+    return matches[0] if matches else None
+
+
+def _win32_client_region(title_substr: str) -> CaptureRegion:
+    """Locate a visible top-level window whose title contains ``title_substr`` and
+    return its client area as a screen-pixel :class:`CaptureRegion` (Windows only)."""
+
+    import win32gui
+
+    hwnd = _win32_find_window(title_substr)
+    if hwnd is None:
         raise OSError(f"no visible window with title containing {title_substr!r}")
-    hwnd = matches[0]
     left, top, right, bottom = win32gui.GetClientRect(hwnd)
     sx, sy = win32gui.ClientToScreen(hwnd, (left, top))
     ex, ey = win32gui.ClientToScreen(hwnd, (right, bottom))
     return CaptureRegion(top=sy, left=sx, width=ex - sx, height=ey - sy)
+
+
+def _win32_raise_window(title_substr: str) -> None:
+    """Best-effort: restore (if minimized) and raise the matching window to the
+    foreground, so the screen scrape captures it instead of whatever currently
+    occludes it (e.g. the terminal the run was launched from)."""
+
+    import win32con
+    import win32gui
+
+    hwnd = _win32_find_window(title_substr)
+    if hwnd is None:
+        return
+    if win32gui.IsIconic(hwnd):
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+    try:
+        win32gui.SetForegroundWindow(hwnd)
+    except win32gui.error:
+        pass
 
 
 def _to_bgr(raw: RawImage) -> RawImage:

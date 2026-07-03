@@ -19,6 +19,7 @@ it does not adjudicate against confident learned values.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from zero_ad_eyes.application.frames import Frame
@@ -46,11 +47,17 @@ class ClassicalEntityEnricher:
         ownership_min_fraction: float,
         health: HealthReadSettings,
         state: StateCueSettings,
+        max_workers: int = 8,
     ) -> None:
         self._ownership_palette = ownership_palette
         self._ownership_min_fraction = ownership_min_fraction
         self._health = health
         self._state = state
+        # Each entity's crop is read-only and independent of every other entity's, so
+        # this is embarrassingly parallel; cv2's colour-space/threshold calls release
+        # the GIL, so threads (not processes) already parallelise the CPU work without
+        # pickling the frame across a process boundary.
+        self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="enrich")
 
     @classmethod
     def from_settings(cls, settings: PerceptionSettings) -> ClassicalEntityEnricher:
@@ -64,7 +71,10 @@ class ClassicalEntityEnricher:
         )
 
     def enrich(self, entities: Sequence[Entity], frame: Frame) -> tuple[Entity, ...]:
-        return tuple(self._enrich_one(entity, frame) for entity in entities)
+        if len(entities) < 2:
+            return tuple(self._enrich_one(entity, frame) for entity in entities)
+        futures = [self._executor.submit(self._enrich_one, entity, frame) for entity in entities]
+        return tuple(future.result() for future in futures)
 
     def _enrich_one(self, entity: Entity, frame: Frame) -> Entity:
         bbox = entity.screen_bbox

@@ -2,5 +2,11 @@
   "acquisition": {
     "capture_backend": "window",
     "window_title": "0 A.D."
+  },
+  "segmentation": {
+    "score_threshold": 0.5
+  },
+  "tracking": {
+    "max_staleness": 2
   }
 }

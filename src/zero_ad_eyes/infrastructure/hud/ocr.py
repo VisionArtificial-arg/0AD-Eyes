@@ -14,6 +14,7 @@ parsing and normalisation path with a stub engine.
 from __future__ import annotations
 
 import shutil
+from functools import lru_cache
 from typing import Any, Protocol, runtime_checkable
 
 
@@ -46,9 +47,12 @@ class TesseractOcrEngine:
 
     @staticmethod
     def is_available() -> bool:
-        """Whether the ``tesseract`` binary is on PATH."""
+        """Whether the ``tesseract`` binary is on PATH (checked once and cached:
+        ``read_text`` calls this per field per frame, and an uncached ``shutil.which``
+        rescans the whole ``PATH`` every time — measured at ~500ms/frame of pure
+        overhead on a machine with a long ``PATH`` and no tesseract installed)."""
 
-        return shutil.which("tesseract") is not None
+        return _tesseract_on_path()
 
     def read_text(self, image: Any) -> str:
         if not self.is_available():
@@ -64,3 +68,8 @@ class TesseractOcrEngine:
             # empty text; the parser then yields None and confidence drops.
             return ""
         return str(text).strip()
+
+
+@lru_cache(maxsize=1)
+def _tesseract_on_path() -> bool:
+    return shutil.which("tesseract") is not None
