@@ -34,7 +34,7 @@ from zero_ad_eyes.domain.taxonomy import Ownership
 from .health import read_health
 from .ownership import assign_ownership
 from .palette import PlayerPalette
-from .state import read_state_cues
+from .state import detect_selection
 
 
 class ClassicalEntityEnricher:
@@ -102,7 +102,10 @@ class ClassicalEntityEnricher:
             if health is not None:
                 update["health"] = health
 
-        if not entity.selected and read_state_cues(frame, bbox, self._state).selected:
+        sel = self._state.selection
+        if not entity.selected and detect_selection(
+            frame, bbox, sel.thickness, sel.brightness, sel.min_fraction
+        ):
             update["selected"] = True
 
         return entity.model_copy(update=update) if update else entity
