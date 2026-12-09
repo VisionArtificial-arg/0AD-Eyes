@@ -167,6 +167,18 @@ def test_cli_scores_a_root_and_filters_by_split(
     assert "runs scored: 1" in capsys.readouterr().out
 
 
+def test_cli_eval_engine_run_no_hud_leaves_the_hud_unmeasured(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = write_run(tmp_path, frames=2)
+    out = tmp_path / "card.json"
+    assert main(["eval", "--engine-run", str(root), "--no-hud", "--output", str(out)]) == 0
+    assert "hud mean relative error  unmeasured" in capsys.readouterr().out
+    card = json.loads(out.read_text())["scorecard"]
+    assert card["hud_exact"] == {}
+    assert card["hud_mean_relative_error"]["value"] is None
+
+
 def test_cli_seg_audit_needs_the_learned_detector(tmp_path: Path) -> None:
     root = write_run(tmp_path, frames=1)
     assert main(["eval", "--engine-run", str(root), "--seg-audit"]) == 2

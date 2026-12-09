@@ -126,6 +126,7 @@ def _build_pipeline(
     profiler: StageProfiler | None = None,
     config: Config | None = None,
     sink: WorldModelSink | None = None,
+    read_hud: bool = True,
 ) -> PerceptionPipeline:
     """Wire the HUD/minimap classical chain over any ``FrameSource``.
 
@@ -168,7 +169,7 @@ def _build_pipeline(
         preprocessor=PreprocessingPipeline(),
         calibrator=HudCalibrator.from_settings(cfg.calibration, store=profile_store),
         self_check=LayoutSelfCheck.from_settings(cfg.calibration),
-        hud_reader=ClassicalHudReader.from_settings(cfg.hud),
+        hud_reader=ClassicalHudReader.from_settings(cfg.hud) if read_hud else None,
         minimap_reader=ClassicalMinimapReader.from_settings(cfg.minimap),
         recalibrate_interval=cfg.pipeline.recalibrate_interval,
         tracker=IouTracker.from_settings(cfg.tracking),
@@ -458,14 +459,17 @@ def _run_scorecard(
     seg_audit: bool,
     output: str | None,
     config: Config,
+    read_hud: bool = True,
 ) -> int:
     """`eval --engine-run`: replay engine-fork runs through the eyes and score them.
 
     ``path`` is one run dir or a dataset root of runs. ``split`` keeps only the runs the
     dataset build assigns to that split (same seed), so a model is scored on matches it
     never trained on. ``seg_audit`` adds the segmenter's mIoU (needs ``--detector
-    learned``). Prints a summary and, with ``--output``, writes the full JSON. It is a
-    measurement, not a gate: it exits 0 once scored, 1 when there is nothing to score.
+    learned``). ``read_hud=False`` skips the Tesseract HUD reader, by far the slowest
+    stage, and reports the HUD as unmeasured: for comparing detectors. Prints a summary
+    and, with ``--output``, writes the full JSON. It is a measurement, not a gate: it
+    exits 0 once scored, 1 when there is nothing to score.
     """
 
     from zero_ad_eyes.infrastructure.data.engine_dataset import (
@@ -473,7 +477,7 @@ def _run_scorecard(
         EngineRunSource,
         find_runs,
     )
-    from zero_ad_eyes.infrastructure.data.scorecard import score_runs
+    from zero_ad_eyes.infrastructure.data.scorecard import Rate, score_runs
     from zero_ad_eyes.infrastructure.data.yolo_dataset import split_runs
 
     root = Path(path)
@@ -502,7 +506,10 @@ def _run_scorecard(
     for run in runs:
         export = run.to_export(self_player=1 if run.manifest.view_player < 0 else None)
         pipeline = _build_pipeline(
-            EngineRunSource(run, variant=variant), detector=detector, config=config
+            EngineRunSource(run, variant=variant),
+            detector=detector,
+            config=config,
+            read_hud=read_hud,
         )
         scored.append((list(pipeline.run()), export))
     card = score_runs(
@@ -510,6 +517,8 @@ def _run_scorecard(
         iou_threshold=config.thresholds.eval_iou_threshold,
         blip_radius=config.thresholds.eval_blip_match_radius,
     )
+    if not read_hud:
+        card = card.model_copy(update={"hud_exact": {}, "hud_mean_relative_error": Rate()})
     print(f"runs: {', '.join(r.manifest.run_id for r in runs)}  (split={split}, {variant})")
     print(_scorecard_summary(card, observer=observer))
     result: dict[str, Any] = {"scorecard": card.model_dump(mode="json")}
@@ -795,6 +804,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="--engine-run: also score the U-Net class map as mIoU (needs --detector learned)",
     )
     ev.add_argument(
+        "--no-hud",
+        action="store_true",
+        help="--engine-run: skip the OCR HUD reader (the slow stage); HUD scores unmeasured",
+    )
+    ev.add_argument(
         "--recording",
         default=None,
         help="score a recording (image folder or video) end-to-end; needs --engine-export",
@@ -997,6 +1011,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             seg_audit=args.seg_audit,
             output=args.output,
             config=_load_config(args.config),
+            read_hud=not args.no_hud,
         )
 
     if args.command == "eval":
