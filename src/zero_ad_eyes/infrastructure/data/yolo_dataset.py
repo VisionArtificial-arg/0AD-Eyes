@@ -174,6 +174,12 @@ def build_yolo_dataset(
         instances_per_class={name: 0 for name in YOLO_NAMES},
     )
     dedup = Deduplicator(threshold=settings.dedup_threshold, thumbnail=settings.dedup_thumbnail)
+    for run in runs:
+        if run.is_v2:
+            raise ValueError(
+                f"run {run.manifest.run_id} is dataset v2: the YOLO builder still emits the "
+                "legacy 17 classes; build it from legacy runs"
+            )
     for run in sorted(runs, key=lambda r: r.manifest.run_id):
         split = assignment[run.manifest.run_id]
         split_report = report.splits[split]

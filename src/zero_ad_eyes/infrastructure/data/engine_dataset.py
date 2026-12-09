@@ -39,10 +39,21 @@ from pydantic import BaseModel, ConfigDict, Field
 from zero_ad_eyes.application.frames import Frame
 from zero_ad_eyes.domain.geometry import ScreenBBox
 from zero_ad_eyes.domain.world_model import FrameMeta
+from zero_ad_eyes.infrastructure.model.segmentation_classes import (
+    LEGACY17,
+    TAXONOMY38,
+    ClassSchema,
+)
 
 from .ground_truth import EngineFrameState, EngineStateExport
 
 MASK_ENCODING = "r-class_gb-instance/1"
+#: Dataset v2 (0A.DDataset branch ``dataset-v2``, ``source/tools/dataset/DATASET_FORMAT.md``):
+#: ``<split>/mask/`` holds the taxonomy-group colours, ``<split>/instance/`` the entity
+#: id as R + G·256 + B·65536, frames are ``frame_<run>_<n>`` and the manifest is
+#: ``<split>/runs/<run>.json``; ``rgb/`` has no GUI and ``rgb_gui/`` the GUI.
+MASK_ENCODING_V2 = "instance-rgb24/1"
+MASK_ENCODINGS = (MASK_ENCODING, MASK_ENCODING_V2)
 OBSERVER = -1
 
 
@@ -61,6 +72,7 @@ class RunManifest(BaseModel):
     mask_encoding: str = MASK_ENCODING
     gui_in_rgb: bool = True
     engine_commit: str | None = None
+    split: str | None = None  # dataset v2: the split the engine assigned this run to
 
 
 class InstanceStats(NamedTuple):
@@ -103,6 +115,32 @@ def read_mask(path: Path) -> np.ndarray:
     if bgr is None:
         raise FileNotFoundError(f"cannot read mask {path}")
     return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+
+def class_map_from_colors(
+    mask_rgb: np.ndarray, colors: dict[tuple[int, int, int], int]
+) -> np.ndarray:
+    """Class ids (uint8) from a colour class mask; colours not in ``colors`` become 0."""
+
+    packed = (
+        (mask_rgb[..., 0].astype(np.uint32) << 16)
+        | (mask_rgb[..., 1].astype(np.uint32) << 8)
+        | mask_rgb[..., 2].astype(np.uint32)
+    )
+    unique, inverse = np.unique(packed, return_inverse=True)
+    lookup = {(r << 16) | (g << 8) | b: class_id for (r, g, b), class_id in colors.items()}
+    lut = np.array([lookup.get(int(c), 0) for c in unique], dtype=np.uint8)
+    return lut[inverse].reshape(packed.shape)
+
+
+def decode_instance_ids(instance_rgb: np.ndarray) -> np.ndarray:
+    """Entity ids (uint32) from a dataset-v2 instance PNG (R + G·256 + B·65536)."""
+
+    return (
+        instance_rgb[..., 0].astype(np.uint32)
+        | (instance_rgb[..., 1].astype(np.uint32) << 8)
+        | (instance_rgb[..., 2].astype(np.uint32) << 16)
+    )
 
 
 def instance_stats(
@@ -153,27 +191,55 @@ class EngineFramePaths:
     mask: Path
     truth: Path
     rgb_nogui: Path | None
+    instance: Path | None = None  # dataset v2: the instance-id PNG (the class mask is ``mask``)
 
 
 class EngineDatasetRun:
     """One run directory of the engine-fork dataset."""
 
     def __init__(self, root: Path, manifest: RunManifest) -> None:
+        # Legacy: the run's own directory. Dataset v2: the split directory the run's
+        # frames share with other runs (picked out by the ``frame_<run>_`` prefix).
         self.root = root
         self.manifest = manifest
 
+    @property
+    def is_v2(self) -> bool:
+        return self.manifest.mask_encoding == MASK_ENCODING_V2
+
+    @property
+    def schema(self) -> ClassSchema:
+        """What the class ids of ``class_instance_maps`` mean for this run."""
+
+        return TAXONOMY38 if self.is_v2 else LEGACY17
+
     @classmethod
     def load(cls, root: Path) -> EngineDatasetRun:
-        manifest = RunManifest.model_validate_json((root / "run.json").read_text(encoding="utf-8"))
-        if manifest.mask_encoding != MASK_ENCODING:
+        """A legacy run directory (``<root>/run.json``)."""
+
+        return cls._checked(root, root / "run.json")
+
+    @classmethod
+    def load_v2(cls, manifest_path: Path) -> EngineDatasetRun:
+        """A dataset-v2 run from its manifest, ``<split>/runs/<run>.json``."""
+
+        return cls._checked(manifest_path.parent.parent, manifest_path)
+
+    @classmethod
+    def _checked(cls, root: Path, manifest_path: Path) -> EngineDatasetRun:
+        manifest = RunManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+        if manifest.mask_encoding not in MASK_ENCODINGS:
             raise ValueError(
-                f"{root}: mask encoding {manifest.mask_encoding!r} is not {MASK_ENCODING!r}"
+                f"{manifest_path}: mask encoding {manifest.mask_encoding!r} is not one of "
+                f"{MASK_ENCODINGS!r}"
             )
         return cls(root, manifest)
 
     def frames(self) -> tuple[EngineFramePaths, ...]:
         """Frames that have all of rgb, mask and truth, in capture order."""
 
+        if self.is_v2:
+            return self._frames_v2()
         found: list[EngineFramePaths] = []
         for rgb in sorted((self.root / "rgb").glob("*.png")):
             mask = self.root / "mask" / rgb.name
@@ -185,6 +251,33 @@ class EngineDatasetRun:
                 EngineFramePaths(rgb.stem, rgb, mask, truth, nogui if nogui.is_file() else None)
             )
         return tuple(found)
+
+    def _frames_v2(self) -> tuple[EngineFramePaths, ...]:
+        # A frame counts once its meta JSON exists: the exporter writes it last.
+        # ``rgb`` is what a player sees (GUI on, ``rgb_gui/``) where the run has it.
+        found: list[EngineFramePaths] = []
+        for plain in sorted((self.root / "rgb").glob(f"frame_{self.manifest.run_id}_*.png")):
+            name = plain.name
+            mask = self.root / "mask" / name
+            instance = self.root / "instance" / name
+            truth = (self.root / "truth" / name).with_suffix(".json")
+            meta = (self.root / "meta" / name).with_suffix(".json")
+            if not (mask.is_file() and instance.is_file() and truth.is_file() and meta.is_file()):
+                continue
+            gui = self.root / "rgb_gui" / name
+            rgb = gui if gui.is_file() else plain
+            found.append(EngineFramePaths(plain.stem, rgb, mask, truth, plain, instance))
+        return tuple(found)
+
+    def class_instance_maps(self, frame: EngineFramePaths) -> tuple[np.ndarray, np.ndarray]:
+        """``(class_map, instance_map)`` of a frame, class ids in ``self.schema``."""
+
+        if not self.is_v2:
+            return decode_mask(read_mask(frame.mask))
+        if frame.instance is None:
+            raise FileNotFoundError(f"{frame.stem}: no instance mask")
+        class_map = class_map_from_colors(read_mask(frame.mask), TAXONOMY38.colors)
+        return class_map, decode_instance_ids(read_mask(frame.instance))
 
     @staticmethod
     def truth(frame: EngineFramePaths) -> EngineFrameState:
@@ -200,8 +293,11 @@ class EngineDatasetRun:
         """
 
         truth = self.truth(frame)
-        class_map, instance_map = decode_mask(read_mask(frame.mask))
+        class_map, instance_map = self.class_instance_maps(frame)
         stats = instance_stats(instance_map, class_map)
+        # ``seg_class`` is a legacy class id (the scorecard names it with CLASS_NAMES);
+        # dataset-v2 group ids mean something else, so v2 leaves it unset.
+        keep_class = not self.is_v2
         entities = []
         for entity in truth.entities:
             stat = stats.get(entity.mask_index) if entity.mask_index is not None else None
@@ -212,7 +308,7 @@ class EngineDatasetRun:
                 entity.model_copy(
                     update={
                         "bbox": stat.bbox if visible and stat else None,
-                        "seg_class": stat.class_id if stat else entity.seg_class,
+                        "seg_class": stat.class_id if stat and keep_class else entity.seg_class,
                     }
                 )
             )
@@ -242,12 +338,15 @@ class EngineDatasetRun:
 
 
 def find_runs(dataset_root: Path) -> tuple[EngineDatasetRun, ...]:
-    """Every run directory (one containing ``run.json``) under ``dataset_root``."""
+    """Every run under ``dataset_root``: legacy run directories (``*/run.json``) and
+    dataset-v2 runs (``runs/*.json`` of a split directory, or ``*/runs/*.json`` of a
+    dataset root holding train/val/test)."""
 
-    return tuple(
-        EngineDatasetRun.load(manifest.parent)
-        for manifest in sorted(dataset_root.glob("*/run.json"))
+    legacy = [EngineDatasetRun.load(m.parent) for m in sorted(dataset_root.glob("*/run.json"))]
+    v2_manifests = sorted(dataset_root.glob("runs/*.json")) + sorted(
+        dataset_root.glob("*/runs/*.json")
     )
+    return tuple(legacy + [EngineDatasetRun.load_v2(m) for m in v2_manifests])
 
 
 class EngineRunSource:

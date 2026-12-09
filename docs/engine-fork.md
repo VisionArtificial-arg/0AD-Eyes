@@ -165,3 +165,26 @@ uv run --extra cpu --extra yolo zero-ad-eyes eval --engine-run <dataset-root> --
   …), the box and a simplified mask outline.
 - **Confidence cutoff:** `yolo.conf_threshold` defaults low (0.15), biased towards
   finding things.
+
+## Dataset v2 (0A.DDataset branch `dataset-v2`)
+
+The fork's `dataset-v2` branch writes a richer format (its
+`source/tools/dataset/DATASET_FORMAT.md` is the reference). The loader reads it next to
+the legacy run directories; `find_runs` takes either.
+
+- **Layout:** `<root>/<split>/{rgb,rgb_gui,mask,instance,passability,meta,truth}/frame_<run>_<n>.*`
+  and `<root>/<split>/runs/<run>.json` (`mask_encoding: "instance-rgb24/1"`). The engine
+  fixes each run's split, and `eval --engine-run --split test` keeps it.
+- **Masks:** `mask/` holds the 38 taxonomy-group colours (`TAXONOMY38` in
+  `segmentation_classes.py`), `instance/` the entity id as R + G·256 + B·65536, so a
+  truth entity's `mask_index` is its entity id.
+- **Images:** a run's `rgb` is `rgb_gui/` (what a player sees) where it was rendered,
+  and `rgb_nogui` is `rgb/`.
+- **Models:** a checkpoint's class count picks its schema (`schema_for`): 17 is
+  `best.pt`'s legacy schema, 38 the v2 groups. A v2 checkpoint also stores the input size
+  it was trained at, which the adapter uses. Point the learned detector at one with
+  `ZAE_SEGMENTATION__WEIGHTS_PATH`.
+- **Scoring:** coarse detection (unit / building / resource) works for every detector.
+  Fine names and the YOLO builder still use the legacy classes, so v2 truth leaves
+  `seg_class` unset and `dataset build` refuses v2 runs for now. `--seg-audit` scores a
+  38-group model on v2 runs in the group classes.

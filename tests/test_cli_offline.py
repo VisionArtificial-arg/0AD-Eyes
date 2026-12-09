@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import cv2
@@ -179,7 +180,7 @@ def test_persist_profiles_on_wires_store_at_configured_dir(tmp_path: Path) -> No
     config_path = tmp_path / "config.json"
     config_path.write_text(
         '{"calibration": {"persist_profiles": true}, '
-        f'"paths": {{"calibration_dir": "{profiles}"}}}}',
+        f'"paths": {{"calibration_dir": {json.dumps(str(profiles))}}}}}',
         encoding="utf-8",
     )
     cfg = load_config(default_config(), config_path, env={})

@@ -24,13 +24,9 @@ from pydantic import BaseModel, Field
 
 from zero_ad_eyes.application.frames import Frame
 from zero_ad_eyes.domain.world_model import FrameMeta
-from zero_ad_eyes.infrastructure.model.segmentation_classes import (
-    CLASS_NAMES,
-    ENTITY_CLASS_IDS,
-    NUM_CLASSES,
-)
+from zero_ad_eyes.infrastructure.model.segmentation_classes import LEGACY17, ClassSchema
 
-from .engine_dataset import EngineDatasetRun, decode_mask, read_mask
+from .engine_dataset import EngineDatasetRun
 
 Segmenter = Callable[[Frame], np.ndarray]
 
@@ -46,8 +42,9 @@ class SegmentationAudit(BaseModel):
 class ConfusionMatrix:
     """Pixel confusion counts, ``counts[truth, predicted]``."""
 
-    def __init__(self, num_classes: int = NUM_CLASSES) -> None:
-        self.counts = np.zeros((num_classes, num_classes), dtype=np.int64)
+    def __init__(self, schema: ClassSchema = LEGACY17) -> None:
+        self.schema = schema
+        self.counts = np.zeros((schema.num_classes, schema.num_classes), dtype=np.int64)
         self.frames = 0
 
     def add(self, predicted: np.ndarray, truth: np.ndarray) -> None:
@@ -66,9 +63,10 @@ class ConfusionMatrix:
         hits = np.diag(counts).astype(np.float64)
         truth_pixels = counts.sum(axis=1)
         union = truth_pixels + counts.sum(axis=0) - hits
-        iou = {CLASS_NAMES[c]: float(hits[c] / union[c]) for c in range(len(hits)) if union[c] > 0}
+        names = self.schema.names
+        iou = {names[c]: float(hits[c] / union[c]) for c in range(len(hits)) if union[c] > 0}
         present = [c for c in range(len(hits)) if truth_pixels[c] > 0]
-        entities = [c for c in present if c in ENTITY_CLASS_IDS]
+        entities = [c for c in present if c in self.schema.entity_ids]
 
         def mean(classes: list[int]) -> float | None:
             return float(np.mean([hits[c] / union[c] for c in classes])) if classes else None
@@ -83,12 +81,25 @@ class ConfusionMatrix:
 
 
 def audit_segmentation(
-    segment: Segmenter, runs: Sequence[EngineDatasetRun], *, variant: str = "rgb"
+    segment: Segmenter,
+    runs: Sequence[EngineDatasetRun],
+    *,
+    variant: str = "rgb",
+    schema: ClassSchema = LEGACY17,
 ) -> SegmentationAudit:
-    """Accumulate ``segment``'s class maps against every frame's mask in ``runs``."""
+    """Accumulate ``segment``'s class maps against every frame's mask in ``runs``.
 
-    matrix = ConfusionMatrix()
+    ``schema`` is what the segmenter's class ids mean; every run's masks must use the
+    same one (a legacy 17-class model cannot be scored on dataset-v2 groups).
+    """
+
+    matrix = ConfusionMatrix(schema)
     for run in runs:
+        if run.schema.name != schema.name:
+            raise ValueError(
+                f"run {run.manifest.run_id} has {run.schema.name} masks; "
+                f"the segmenter predicts {schema.name}"
+            )
         for paths in run.frames():
             image_path = paths.rgb_nogui if variant == "rgb_nogui" else paths.rgb
             if image_path is None:
@@ -107,6 +118,6 @@ def audit_segmentation(
                     height=height,
                 ),
             )
-            truth, _ = decode_mask(read_mask(paths.mask))
+            truth, _ = run.class_instance_maps(paths)
             matrix.add(segment(frame), truth)
     return matrix.result()

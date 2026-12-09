@@ -478,7 +478,11 @@ def _run_scorecard(
 
     root = Path(path)
     runs = [EngineDatasetRun.load(root)] if (root / "run.json").is_file() else list(find_runs(root))
-    if split != "all":
+    if split != "all" and runs and all(r.manifest.split for r in runs):
+        # Dataset v2: the engine fixed each run's split; keep it, so a model is scored
+        # on the same held-out matches it was validated against while training.
+        runs = [r for r in runs if r.manifest.split == split]
+    elif split != "all":
         assignment = split_runs(
             [r.manifest.run_id for r in runs],
             val_fraction=config.dataset.val_fraction,
@@ -517,7 +521,9 @@ def _run_scorecard(
         )
 
         segmenter = SegmentationPerceptionModel.from_settings(config.segmentation)
-        audit = audit_segmentation(segmenter.segment, runs, variant=variant)
+        audit = audit_segmentation(
+            segmenter.segment, runs, variant=variant, schema=segmenter.schema
+        )
         print(_segmentation_summary(audit))
         result["segmentation"] = audit.model_dump(mode="json")
 

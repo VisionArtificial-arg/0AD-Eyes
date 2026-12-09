@@ -32,7 +32,15 @@ from zero_ad_eyes.domain.confidence import Confidence, Provenance
 from zero_ad_eyes.domain.detections import Detection, Detections
 from zero_ad_eyes.domain.geometry import ScreenBBox
 
-from .segmentation_classes import CLASS_NAMES, ENTITY_CLASS_IDS, KIND_BY_CLASS_ID, NUM_CLASSES
+from .segmentation_classes import (  # noqa: F401  (legacy names re-exported for callers)
+    CLASS_NAMES,
+    ENTITY_CLASS_IDS,
+    KIND_BY_CLASS_ID,
+    LEGACY17,
+    NUM_CLASSES,
+    ClassSchema,
+    schema_for,
+)
 
 if TYPE_CHECKING:  # torch only present with the `learned` extra
     import torch
@@ -68,7 +76,9 @@ class SegmentationPerceptionModel:
         input_size: tuple[int, int] = (INPUT_HEIGHT, INPUT_WIDTH),
         score_threshold: float = SCORE_THRESHOLD,
         min_region_area: int = MIN_REGION_AREA,
+        schema: ClassSchema = LEGACY17,
     ) -> None:
+        self._schema = schema  # what the output channels mean (legacy 17 or taxonomy 38)
         self._model = model  # a torch.nn.Module in eval mode, on ``device``
         self._device = device  # torch.device the model + inputs live on (None until loaded)
         self._input_h, self._input_w = input_size
@@ -93,11 +103,19 @@ class SegmentationPerceptionModel:
         resolved = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         checkpoint = torch.load(Path(weights), map_location=resolved, weights_only=True)
         state = checkpoint["model_state"] if "model_state" in checkpoint else checkpoint
-        model = UNet(n_classes=NUM_CLASSES, base_channels=BASE_CHANNELS)
+        # The checkpoint says what it is: class count (→ schema), width and, for
+        # dataset-v2 models, the input size it was trained at (which then wins).
+        num_classes = int(state["outc.weight"].shape[0])
+        base_channels = int(checkpoint.get("base_channels", BASE_CHANNELS))
+        schema = schema_for(num_classes)
+        if "image_size" in checkpoint:
+            height, width = (int(v) for v in checkpoint["image_size"])
+            kwargs["input_size"] = (height, width)
+        model = UNet(n_classes=num_classes, base_channels=base_channels)
         model.load_state_dict(state)
         model.to(resolved)
         model.eval()
-        return cls(model, device=resolved, **kwargs)
+        return cls(model, device=resolved, schema=schema, **kwargs)
 
     @classmethod
     def from_settings(
@@ -112,6 +130,12 @@ class SegmentationPerceptionModel:
             score_threshold=settings.score_threshold,
             min_region_area=settings.min_region_area,
         )
+
+    @property
+    def schema(self) -> ClassSchema:
+        """What the class ids of ``segment`` and the detections' types mean."""
+
+        return self._schema
 
     def infer(self, frame: Frame, roi: ScreenBBox | None = None) -> Detections:
         source_h, source_w = frame.image.shape[:2]
@@ -159,7 +183,7 @@ class SegmentationPerceptionModel:
         self, class_map: np.ndarray, prob_map: np.ndarray, scale_x: float, scale_y: float
     ) -> list[Detection]:
         items: list[Detection] = []
-        for class_id in sorted(_EMIT_CLASSES):
+        for class_id in sorted(self._schema.entity_ids):
             mask = (class_map == class_id).astype(np.uint8)
             if not mask.any():
                 continue
@@ -175,12 +199,12 @@ class SegmentationPerceptionModel:
                     continue
                 items.append(
                     Detection(
-                        kind=KIND_BY_CLASS_ID[class_id],
+                        kind=self._schema.kinds[class_id],
                         bbox=ScreenBBox(
                             x=x * scale_x, y=y * scale_y, width=w * scale_x, height=h * scale_y
                         ),
                         confidence=Confidence(value=region_conf, provenance=Provenance.LEARNED),
-                        entity_type=CLASS_NAMES[class_id],
+                        entity_type=self._schema.names[class_id],
                     )
                 )
         return items

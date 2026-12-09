@@ -89,7 +89,9 @@ class EngineEntityState(BaseModel):
     template: str | None = None  # full template name, e.g. "units/athen/infantry_spearman_b"
     world_z: float | None = None  # terrain height at the entity (engine Y axis)
     visibility: Visibility | None = None  # for the viewing player
-    mask_index: int | None = Field(default=None, ge=1, le=0xFFFF)  # instance index in the mask
+    mask_index: int | None = Field(
+        default=None, ge=1, le=0xFFFFFF
+    )  # instance index in the mask (v2: entity id)
     seg_class: int | None = Field(default=None, ge=0)  # mask class there (set by the loader)
 
     def health_fraction(self) -> float | None:
