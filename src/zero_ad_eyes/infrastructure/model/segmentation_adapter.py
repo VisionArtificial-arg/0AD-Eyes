@@ -172,12 +172,23 @@ class SegmentationPerceptionModel:
 
     def _to_input_tensor(self, image_bgr: np.ndarray) -> torch.Tensor:
         import torch
+        import torch.nn.functional as F
 
         rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
-        resized = cv2.resize(rgb, (self._input_w, self._input_h), interpolation=cv2.INTER_LINEAR)
-        chw = np.transpose(resized.astype(np.float32) * PIXEL_SCALE, (2, 0, 1))
-        tensor = torch.from_numpy(np.ascontiguousarray(chw)).unsqueeze(0)
-        return tensor.to(self._device) if self._device is not None else tensor
+        tensor = torch.from_numpy(np.ascontiguousarray(rgb)).permute(2, 0, 1).unsqueeze(0)
+        if self._device is not None:
+            tensor = tensor.to(self._device)
+        # Antialiased bilinear, as PIL's resize in training. cv2.INTER_LINEAR does not
+        # low-pass when shrinking, and on 1080p frames that cost 20-35 points of pixel
+        # accuracy against the model's own test numbers.
+        resized = F.interpolate(
+            tensor.float(),
+            size=(self._input_h, self._input_w),
+            mode="bilinear",
+            antialias=True,
+            align_corners=False,
+        )
+        return resized * PIXEL_SCALE
 
     def _detections_from_mask(
         self, class_map: np.ndarray, prob_map: np.ndarray, scale_x: float, scale_y: float
