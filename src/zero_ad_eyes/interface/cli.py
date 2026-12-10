@@ -212,6 +212,7 @@ def _build_offline_pipeline(
     profiler: StageProfiler | None = None,
     config: Config | None = None,
     sink: WorldModelSink | None = None,
+    read_hud: bool = True,
 ) -> PerceptionPipeline:
     """The HUD/minimap classical chain over a recording (image folder or video)."""
 
@@ -222,6 +223,7 @@ def _build_offline_pipeline(
         profiler=profiler,
         config=cfg,
         sink=sink,
+        read_hud=read_hud,
     )
 
 
@@ -234,6 +236,7 @@ def _build_live_pipeline(
     record_path: Path | None = None,
     overlay_output: Any | None = None,
     sink: WorldModelSink | None = None,
+    read_hud: bool = True,
 ) -> PerceptionPipeline:
     """The HUD/minimap classical chain over live screen capture (EPIC A1).
 
@@ -270,6 +273,7 @@ def _build_live_pipeline(
         profiler=profiler,
         config=cfg,
         sink=output_sink,
+        read_hud=read_hud,
     )
 
 
@@ -777,6 +781,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument(
         "--config", default=None, help="path to a JSON config file (NF7); env ZAE_* overrides it"
     )
+    run.add_argument(
+        "--no-hud",
+        action="store_true",
+        help="skip the OCR HUD reader (seconds per frame); entities and events still run",
+    )
 
     ev = sub.add_parser("eval", help="run the ML8 accuracy harness (NF3 metrics)")
     ev.add_argument("--dataset", default=None, help="JSON with {predicted, truth} world models")
@@ -969,6 +978,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 record_path=record_path,
                 overlay_output=overlay_output,
                 sink=world_model_sink,
+                read_hud=not args.no_hud,
             )
         elif args.recording is not None:
             pipeline = _build_offline_pipeline(
@@ -976,6 +986,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 detector=args.detector,
                 config=config,
                 sink=world_model_sink,
+                read_hud=not args.no_hud,
             )
         else:
             n_frames = args.frames if args.frames is not None else 3
