@@ -30,6 +30,7 @@ def _grabber_with_fake_mss(
         "0 A.D.",
         locate=lambda title: region,
         activate=lambda title: activate_calls.append(title),
+        is_front=lambda title: True,
     )
     fake = _FakeMss(image)
     grabber._sct = fake  # bypass the lazy mss.MSS() open with the fake
@@ -74,3 +75,64 @@ def test_from_settings_selects_window_backend() -> None:
     source = ScreenCaptureSource.from_settings(settings)
 
     assert isinstance(source._grabber, WindowRegionGrabber)
+
+
+def test_grab_waits_for_a_minimized_window_to_restore() -> None:
+    image = np.zeros((2, 2, 3), dtype=np.uint8)
+    minimized = CaptureRegion(top=-32000, left=-32000, width=0, height=0)
+    restored = CaptureRegion(top=0, left=0, width=2, height=2)
+    regions = [minimized, minimized, restored]
+    activate_calls: list[str] = []
+    sleeps: list[float] = []
+    grabber = WindowRegionGrabber(
+        "0 A.D.",
+        locate=lambda title: regions.pop(0),
+        activate=lambda title: activate_calls.append(title),
+        is_front=lambda title: True,
+        sleep=sleeps.append,
+    )
+    fake = _FakeMss(image)
+    grabber._sct = fake
+
+    grabber.grab()
+
+    assert fake.grabbed_areas == [restored.as_mss()]
+    assert len(activate_calls) == 3  # the first raise, then one per minimized poll
+    assert len(sleeps) == 2
+
+
+def test_grab_gives_up_on_a_window_that_stays_minimized() -> None:
+    minimized = CaptureRegion(top=-32000, left=-32000, width=0, height=0)
+    grabber = WindowRegionGrabber(
+        "0 A.D.",
+        locate=lambda title: minimized,
+        activate=lambda title: None,
+        is_front=lambda title: True,
+        sleep=lambda seconds: None,
+        restore_timeout_s=1.0,
+        restore_poll_s=0.5,
+    )
+
+    with pytest.raises(OSError, match="not in front"):
+        grabber.grab()
+
+
+def test_grab_waits_while_another_window_covers_the_target() -> None:
+    image = np.zeros((2, 2, 3), dtype=np.uint8)
+    region = CaptureRegion(top=0, left=0, width=2, height=2)
+    fronts = [False, False, True]
+    activate_calls: list[str] = []
+    grabber = WindowRegionGrabber(
+        "0 A.D.",
+        locate=lambda title: region,
+        activate=lambda title: activate_calls.append(title),
+        is_front=lambda title: fronts.pop(0),
+        sleep=lambda seconds: None,
+    )
+    fake = _FakeMss(image)
+    grabber._sct = fake
+
+    grabber.grab()
+
+    assert fake.grabbed_areas == [region.as_mss()]  # one grab, only once it was in front
+    assert len(activate_calls) == 3

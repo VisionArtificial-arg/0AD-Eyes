@@ -9,6 +9,7 @@ never needs a display; the default ``MssGrabber`` is the only place that touches
 
 from __future__ import annotations
 
+import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -119,6 +120,7 @@ class WaylandGrabber:
 
 WindowLocator = Callable[[str], CaptureRegion]
 WindowActivator = Callable[[str], None]
+WindowFrontCheck = Callable[[str], bool]
 
 
 class WindowRegionGrabber:
@@ -146,14 +148,23 @@ class WindowRegionGrabber:
         *,
         locate: WindowLocator | None = None,
         activate: WindowActivator | None = None,
+        is_front: WindowFrontCheck | None = None,
+        sleep: Sleep = time.sleep,
+        restore_timeout_s: float = 60.0,
+        restore_poll_s: float = 0.25,
     ) -> None:
         if not window_title:
             raise ValueError("window_title must not be empty")
         self._title = window_title
         self._locate = locate if locate is not None else _win32_client_region
         self._activate = activate if activate is not None else _win32_raise_window
+        self._is_front = is_front if is_front is not None else _win32_is_foreground
+        self._sleep = sleep
+        self._restore_timeout_s = restore_timeout_s
+        self._restore_poll_s = restore_poll_s
         self._sct: Any | None = None
         self._activated = False
+        self._told_waiting = False
 
     def _ensure_open(self) -> Any:
         if self._sct is None:
@@ -166,9 +177,42 @@ class WindowRegionGrabber:
         if not self._activated:
             self._activate(self._title)
             self._activated = True
-        region = self._locate(self._title)
+        region = self._restored_region()
         sct = self._ensure_open()
         return np.asarray(sct.grab(region.as_mss()))
+
+    def _restored_region(self) -> CaptureRegion:
+        """The window's client area, once the window is restored and in front.
+
+        A minimized window reports a zero-size client area parked at (-32000, -32000),
+        and Alt-Tab away from a fullscreen game minimizes it. A window that is not in
+        front is covered by whatever is, and a screen scrape would record that instead
+        (Windows may refuse to hand focus to a background process). Either way, raise
+        it again and wait rather than grab the wrong pixels.
+        """
+
+        waited = 0.0
+        region = self._locate(self._title)
+        while region.width <= 0 or region.height <= 0 or not self._is_front(self._title):
+            if waited >= self._restore_timeout_s:
+                raise OSError(
+                    f"window {self._title!r} was not in front for {waited:.1f}s; "
+                    "click it to bring it to the front"
+                )
+            if not self._told_waiting:
+                print(
+                    f"waiting for {self._title!r} to be the front window (click it)",
+                    file=sys.stderr,
+                )
+                self._told_waiting = True
+            self._activate(self._title)
+            self._sleep(self._restore_poll_s)
+            waited += self._restore_poll_s
+            region = self._locate(self._title)
+        if self._told_waiting:
+            print(f"{self._title!r} is in front; capturing", file=sys.stderr)
+            self._told_waiting = False
+        return region
 
     def close(self) -> None:
         if self._sct is not None:
@@ -218,12 +262,27 @@ def _win32_raise_window(title_substr: str) -> None:
     hwnd = _win32_find_window(title_substr)
     if hwnd is None:
         return
+    import win32api
+
     if win32gui.IsIconic(hwnd):
         win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+    # Windows only lets the process that received the last input take the foreground.
+    # A synthetic Alt tap counts as that input; it is the usual way round the lock.
+    win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)
+    win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
     try:
         win32gui.SetForegroundWindow(hwnd)
     except win32gui.error:
         pass
+
+
+def _win32_is_foreground(title_substr: str) -> bool:
+    """Whether the matching window is the foreground window (Windows only)."""
+
+    import win32gui
+
+    hwnd = _win32_find_window(title_substr)
+    return hwnd is not None and win32gui.GetForegroundWindow() == hwnd
 
 
 def _to_bgr(raw: RawImage) -> RawImage:
