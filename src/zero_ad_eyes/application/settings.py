@@ -487,6 +487,9 @@ class PipelineSettings(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     recalibrate_interval: int = Field(ge=1)  # frames between B4 self-checks
+    # run the model on the next frame (worker thread) while the current one is tracked,
+    # enriched and published; same detections, handed over one inference later
+    prefetch_inference: bool
 
 
 class AcquisitionSettings(BaseModel):

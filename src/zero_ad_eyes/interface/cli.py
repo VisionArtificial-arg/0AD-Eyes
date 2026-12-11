@@ -95,16 +95,31 @@ def _perception_model(detector: str, config: Config) -> PerceptionModel:
 
 
 class _LatestFrameSource:
-    """FrameSource decorator that exposes the most recent frame for overlay output."""
+    """FrameSource decorator that keeps the recent frames for overlay output.
+
+    With prefetched inference the source runs a frame ahead of the world model being
+    published, so the overlay looks its frame up by id instead of taking the newest.
+    """
+
+    _KEEP = 4
 
     def __init__(self, source: FrameSource) -> None:
         self._source = source
         self.latest: Frame | None = None
+        self._recent: dict[int, Frame] = {}
 
     def frames(self) -> Iterator[Frame]:
         for frame in self._source.frames():
             self.latest = frame
+            self._recent[frame.meta.frame_id] = frame
+            while len(self._recent) > self._KEEP:
+                del self._recent[next(iter(self._recent))]
             yield frame
+
+    def frame_for(self, frame_id: int) -> Frame | None:
+        """The frame a world model was perceived on (``latest`` if it is gone)."""
+
+        return self._recent.get(frame_id, self.latest)
 
 
 class _OverlaySink:
@@ -115,7 +130,7 @@ class _OverlaySink:
         self._output = output
 
     def publish(self, world_model: WorldModel) -> None:
-        frame = self._frames.latest
+        frame = self._frames.frame_for(world_model.meta.frame_id)
         if frame is not None:
             self._output.publish(frame, world_model)
 
@@ -178,9 +193,17 @@ def _build_pipeline(
                 hud_reader, interval_s=cfg.hud.live_background_interval_s
             )
 
+    model: PerceptionModel = _perception_model(detector, cfg)
+    if cfg.pipeline.prefetch_inference and detector != "stub":
+        from zero_ad_eyes.infrastructure.model.prefetch import PrefetchingModel
+
+        prefetching = PrefetchingModel(model)
+        source = prefetching.wrap_source(source)
+        model = prefetching
+
     return PerceptionPipeline(
         source,
-        _perception_model(detector, cfg),
+        model,
         preprocessor=PreprocessingPipeline(),
         calibrator=HudCalibrator.from_settings(cfg.calibration, store=profile_store),
         self_check=LayoutSelfCheck.from_settings(cfg.calibration),

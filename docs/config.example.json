@@ -483,7 +483,8 @@
     "throughput_target_fps": 15.0
   },
   "pipeline": {
-    "recalibrate_interval": 30
+    "recalibrate_interval": 30,
+    "prefetch_inference": true
   },
   "acquisition": {
     "offline_fps": 30.0,

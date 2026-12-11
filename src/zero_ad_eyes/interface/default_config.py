@@ -296,7 +296,7 @@ def default_config() -> Config:
             persist_profiles=False,
         ),
         perf=PerfSettings(latency_target_ms=66.0, throughput_target_fps=15.0),
-        pipeline=PipelineSettings(recalibrate_interval=30),
+        pipeline=PipelineSettings(recalibrate_interval=30, prefetch_inference=True),
         acquisition=AcquisitionSettings(
             offline_fps=30.0,
             offline_video_stride=1,  # e.g. 10 on a 60 fps OBS recording → 6 frames/s
