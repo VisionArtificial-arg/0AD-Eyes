@@ -135,6 +135,28 @@ class _OverlaySink:
             self._output.publish(frame, world_model)
 
 
+def _switchable_model(cfg: Config) -> PerceptionModel:
+    """The live model the in-game Argos button switches (see ``model.switchable``)."""
+
+    from zero_ad_eyes.infrastructure.model import SegmentationPerceptionModel
+    from zero_ad_eyes.infrastructure.model.switchable import SwitchableModel
+
+    seg = cfg.segmentation
+
+    def build(path: str) -> Any:
+        print(f"loading segmentation model {path}", file=sys.stderr)
+        return SegmentationPerceptionModel.from_settings(
+            seg.model_copy(update={"weights_path": path})
+        )
+
+    return SwitchableModel(
+        dict(seg.model_files),
+        build,
+        choice_file=seg.switch_choice_file,
+        default=seg.switch_default,
+    )
+
+
 def _screen_overlay_feed(screen: Any, config: Config) -> Callable[[Frame, Any], None]:
     """What the live window over the game shows from each published frame.
 
@@ -173,6 +195,9 @@ def _feed_screen_from_inference(screen: Any, config: Config, model: Any, capture
     motion = CameraMotion() if latest is not None else None
 
     def paint(frame: Frame, class_map: Any) -> None:
+        if class_map is None:  # the in-game button turned Argos off
+            screen.clear()
+            return
         screen.show_segmentation(class_map, painter, frame.image, latest, motion)
 
     model.set_class_map_listener(paint)
@@ -205,6 +230,7 @@ def _build_pipeline(
     sink: WorldModelSink | None = None,
     read_hud: bool = True,
     background_hud: bool = False,
+    switchable: bool = False,
 ) -> PerceptionPipeline:
     """Wire the HUD/minimap classical chain over any ``FrameSource``.
 
@@ -254,7 +280,11 @@ def _build_pipeline(
                 hud_reader, interval_s=cfg.hud.live_background_interval_s
             )
 
-    model: PerceptionModel = _perception_model(detector, cfg)
+    model: PerceptionModel = (
+        _switchable_model(cfg)
+        if switchable and detector == "learned" and cfg.segmentation.switch_choice_file
+        else _perception_model(detector, cfg)
+    )
     if cfg.pipeline.prefetch_inference and detector != "stub":
         from zero_ad_eyes.infrastructure.model.prefetch import PrefetchingModel
 
@@ -380,6 +410,7 @@ def _build_live_pipeline(
         sink=output_sink,
         read_hud=read_hud,
         background_hud=True,
+        switchable=True,
     )
 
 

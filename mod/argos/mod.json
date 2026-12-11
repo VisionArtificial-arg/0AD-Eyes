@@ -1,0 +1,8 @@
+{
+	"name": "argos",
+	"version": "0.1.0",
+	"label": "Argos",
+	"url": "",
+	"description": "Adds an in-game button that picks which segmentation model the Argos overlay runs (off, U-Net v2, U-Net + ResNet34, SegFormer-B2).",
+	"dependencies": ["0ad=0.29.0"]
+}

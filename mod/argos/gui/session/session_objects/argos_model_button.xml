@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+	Argos: in-game button to pick the overlay's segmentation model.
+	Each click moves to the next model and saves it as "argos.model" in user.cfg;
+	the Argos process reads that key and switches models live. The game itself only
+	stores the choice: it never sees or runs the models.
+-->
+<object name="argosModelButton"
+	type="button"
+	style="StoneButton"
+	size="100%-238 40 100%-12 68"
+	tooltip_style="sessionToolTipBottomBold"
+	z="60"
+>
+	<action on="Load"><![CDATA[
+		const labels = {
+			"off": "Argos: apagado",
+			"unet_v2": "Argos: U-Net v2",
+			"unet_r34": "Argos: ResNet34",
+			"segformer_b2": "Argos: SegFormer"
+		};
+		const current = Engine.ConfigDB_GetValue("user", "argos.model") || "unet_r34";
+		this.caption = labels[current] || labels.unet_r34;
+		this.tooltip = "Clic: cambiar el modelo que usa el overlay de Argos";
+	]]></action>
+	<action on="Press"><![CDATA[
+		const order = ["off", "unet_v2", "unet_r34", "segformer_b2"];
+		const labels = {
+			"off": "Argos: apagado",
+			"unet_v2": "Argos: U-Net v2",
+			"unet_r34": "Argos: ResNet34",
+			"segformer_b2": "Argos: SegFormer"
+		};
+		const current = Engine.ConfigDB_GetValue("user", "argos.model") || "unet_r34";
+		const next = order[(order.indexOf(current) + 1) % order.length];
+		Engine.ConfigDB_CreateAndSaveValue("user", "argos.model", next);
+		this.caption = labels[next];
+	]]></action>
+</object>

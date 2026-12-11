@@ -32,3 +32,6 @@ build/
 # OS / editor
 .DS_Store
 *.swp
+
+# The switchable models (copied from the export, delivered separately)
+/models/

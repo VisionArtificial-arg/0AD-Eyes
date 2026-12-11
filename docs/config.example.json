@@ -545,7 +545,14 @@
     "input_width": 384,
     "score_threshold": 0.0,
     "min_region_area": 16,
-    "region_max_width": 640
+    "region_max_width": 640,
+    "model_files": {
+      "unet_v2": "models/unet_v2.pt",
+      "unet_r34": "models/unet_resnet34.pt",
+      "segformer_b2": "models/segformer_b2.pt"
+    },
+    "switch_choice_file": "%APPDATA%/0ad/config/user.cfg",
+    "switch_default": "unet_r34"
   },
   "yolo": {
     "sidecar_path": "models/yolo/sidecar.json",

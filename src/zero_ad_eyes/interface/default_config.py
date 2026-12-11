@@ -352,6 +352,14 @@ def default_config() -> Config:
             score_threshold=0.0,  # model has no confidence gate; keep all argmax blobs
             min_region_area=16,  # drop pixel-speckle blobs (seg→entity denoise)
             region_max_width=640,  # v3 models predict at 1280x720; regions from 640x360
+            # the in-game Argos button (mod/argos) picks one of these by name, live
+            model_files={
+                "unet_v2": "models/unet_v2.pt",
+                "unet_r34": "models/unet_resnet34.pt",
+                "segformer_b2": "models/segformer_b2.pt",
+            },
+            switch_choice_file="%APPDATA%/0ad/config/user.cfg",  # where the game saves it
+            switch_default="unet_r34",
         ),
         yolo=YoloModelSettings(
             sidecar_path="models/yolo/sidecar.json",  # copy a training run (MOD-3) here

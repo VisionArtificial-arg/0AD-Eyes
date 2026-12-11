@@ -189,6 +189,11 @@ class ScreenOverlay:
 
         self._submit(lambda _w, _h: overlay_bgra(frame_bgr, annotated_bgr))
 
+    def clear(self) -> None:
+        """Show nothing (e.g. the in-game button turned Argos off)."""
+
+        self._submit(lambda w, h: np.zeros((h, w, 4), dtype=np.uint8))
+
     def show_segmentation(
         self,
         class_map: np.ndarray,

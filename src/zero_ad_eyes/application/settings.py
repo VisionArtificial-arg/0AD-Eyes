@@ -584,6 +584,11 @@ class SegmentationModelSettings(BaseModel):
     # regions are extracted from the class map reduced (nearest, by an integer step) to
     # at most this width; a 1280x720 model map costs ~4x less to turn into detections
     region_max_width: int = Field(gt=0)
+    # live runs: the models the in-game Argos button switches between (name -> checkpoint),
+    # the game's user.cfg it reads the choice from ("" = no switching), and the start model
+    model_files: dict[str, str]
+    switch_choice_file: str
+    switch_default: str
 
 
 class YoloModelSettings(BaseModel):
