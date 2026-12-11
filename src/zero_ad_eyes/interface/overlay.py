@@ -71,7 +71,7 @@ class OverlayVideoSink:
         self._show = show
         self._window_name = window_name
         self._writer_factory = writer_factory
-        # (captured frame, annotated frame) -> e.g. the live window over the game
+        # (captured Frame, annotated image) -> e.g. the live window over the game
         self._on_screen = on_screen
         self._writer: Any | None = None
         self._event_log = EventLog(
@@ -95,7 +95,7 @@ class OverlayVideoSink:
         self._write(annotated)
         self._display(annotated)
         if self._on_screen is not None:
-            self._on_screen(frame.image, annotated)
+            self._on_screen(frame, annotated)
 
     def _write(self, annotated: Any) -> None:
         if self._video_path is None:

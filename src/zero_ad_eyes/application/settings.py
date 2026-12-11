@@ -82,6 +82,13 @@ class OverlaySettings(BaseModel):
     font_scale: float = Field(gt=0.0)
     box_thickness: int = Field(ge=1)
     minimap_fraction: float = Field(gt=0.0, le=1.0)
+    # the live window over the game: the model's class map ("segmentation") or the
+    # annotated entities ("entities"); class colours at this opacity, unlabeled clear
+    screen_mode: Literal["segmentation", "entities"]
+    segmentation_alpha: float = Field(ge=0.0, le=1.0)
+    # optional image (white = game interface) left transparent: the model never learnt
+    # the interface, so its colours there are noise ("" = colour everything)
+    segmentation_ignore_mask: str
     # Event log panel (EVT-7): the newest events, top-right, coloured by origin.
     event_palette: EventOriginPalette
     event_log_lines: int = Field(ge=0)  # 0 hides the panel

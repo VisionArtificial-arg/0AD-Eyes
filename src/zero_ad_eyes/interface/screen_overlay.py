@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ctypes
 import threading
+from collections.abc import Callable
 from ctypes import wintypes
 from typing import Any
 
@@ -77,13 +78,54 @@ def overlay_bgra(frame_bgr: np.ndarray, annotated_bgr: np.ndarray) -> np.ndarray
     return out
 
 
+class SegmentationPainter:
+    """Colours a class map for the overlay: the class's colour at ``alpha``, premultiplied.
+
+    Class 0 (unlabeled) and, when given, the game interface (white in
+    ``ignore_mask_path``) stay fully transparent: the model never learnt the interface.
+    """
+
+    def __init__(self, colors_rgb: np.ndarray, alpha: float, ignore_mask_path: str = "") -> None:
+        a = int(round(alpha * 255))
+        lut = np.zeros((256, 4), dtype=np.uint8)
+        bgr = colors_rgb[:, ::-1].astype(np.uint16)
+        lut[: len(bgr), :3] = (bgr * a // 255).astype(np.uint8)  # premultiplied
+        lut[: len(bgr), 3] = a
+        lut[0] = 0
+        self._lut = lut
+        self._ignore_src: np.ndarray | None = None
+        if ignore_mask_path:
+            import cv2
+
+            mask = cv2.imread(ignore_mask_path, cv2.IMREAD_GRAYSCALE)
+            if mask is None:
+                raise OSError(f"cannot read segmentation_ignore_mask {ignore_mask_path!r}")
+            self._ignore_src = mask
+        self._ignore: np.ndarray | None = None
+
+    def paint(self, class_map: np.ndarray, width: int, height: int) -> np.ndarray:
+        import cv2
+
+        up = cv2.resize(class_map, (width, height), interpolation=cv2.INTER_NEAREST)
+        bgra = self._lut[up]
+        if self._ignore_src is not None:
+            if self._ignore is None or self._ignore.shape != (height, width):
+                self._ignore = (
+                    cv2.resize(self._ignore_src, (width, height), interpolation=cv2.INTER_NEAREST)
+                    > 127
+                )
+            bgra[self._ignore] = 0
+        return bgra
+
+
 class ScreenOverlay:
     """A click-through, per-pixel-alpha window kept over the game's client area."""
 
     def __init__(self, window_title: str) -> None:
         self._title = window_title
         self._cond = threading.Condition()
-        self._pending: tuple[Any, Any] | None = None
+        # builds the BGRA image for the current client size, on the window thread
+        self._pending: Callable[[int, int], np.ndarray] | None = None
         self._stop = False
         self._thread = threading.Thread(target=self._run, name="screen-overlay", daemon=True)
         self._thread.start()
@@ -91,8 +133,16 @@ class ScreenOverlay:
     def show(self, frame_bgr: Any, annotated_bgr: Any) -> None:
         """Hand over the newest frame and its annotation (older ones are dropped)."""
 
+        self._submit(lambda _w, _h: overlay_bgra(frame_bgr, annotated_bgr))
+
+    def show_segmentation(self, class_map: np.ndarray, painter: SegmentationPainter) -> None:
+        """Hand over the newest class map; it is scaled and coloured on the window thread."""
+
+        self._submit(lambda w, h: painter.paint(class_map, w, h))
+
+    def _submit(self, build: Callable[[int, int], np.ndarray]) -> None:
         with self._cond:
-            self._pending = (frame_bgr, annotated_bgr)
+            self._pending = build
             self._cond.notify()
 
     def close(self) -> None:
@@ -101,7 +151,7 @@ class ScreenOverlay:
             self._cond.notify()
         self._thread.join(timeout=2.0)
 
-    def _next(self) -> tuple[bool, tuple[Any, Any] | None]:
+    def _next(self) -> tuple[bool, Callable[[int, int], np.ndarray] | None]:
         """(stop?, the newest pending pair) after waiting briefly for one."""
 
         with self._cond:
@@ -139,12 +189,77 @@ class ScreenOverlay:
                     continue
                 if pending is None:
                     continue
-                win.update(overlay_bgra(*pending), region.left, region.top)
+                win.update(pending(region.width, region.height), region.left, region.top)
                 if not visible:
                     win.show()
                     visible = True
         finally:
             win.destroy()
+
+
+def _declare(user32: Any, gdi32: Any, kernel32: Any) -> None:
+    """Exact Win32 signatures: without them ctypes passes handles as 32-bit ints, and a
+    64-bit handle overflows (or, worse, is silently truncated)."""
+
+    w = wintypes
+    pt = ctypes.POINTER
+    sigs = {
+        (kernel32, "GetModuleHandleW"): (w.HMODULE, [w.LPCWSTR]),
+        (user32, "CreateWindowExW"): (
+            w.HWND,
+            [
+                w.DWORD,
+                w.LPCWSTR,
+                w.LPCWSTR,
+                w.DWORD,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                w.HWND,
+                w.HMENU,
+                w.HINSTANCE,
+                w.LPVOID,
+            ],
+        ),
+        (user32, "SetWindowDisplayAffinity"): (w.BOOL, [w.HWND, w.DWORD]),
+        (user32, "GetDC"): (w.HDC, [w.HWND]),
+        (user32, "ReleaseDC"): (ctypes.c_int, [w.HWND, w.HDC]),
+        (user32, "PeekMessageW"): (w.BOOL, [pt(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT]),
+        (user32, "TranslateMessage"): (w.BOOL, [pt(w.MSG)]),
+        (user32, "DispatchMessageW"): (ctypes.c_ssize_t, [pt(w.MSG)]),
+        (user32, "UpdateLayeredWindow"): (
+            w.BOOL,
+            [
+                w.HWND,
+                w.HDC,
+                pt(w.POINT),
+                pt(w.SIZE),
+                w.HDC,
+                pt(w.POINT),
+                w.COLORREF,
+                pt(_BLENDFUNCTION),
+                w.DWORD,
+            ],
+        ),
+        (user32, "ShowWindow"): (w.BOOL, [w.HWND, ctypes.c_int]),
+        (user32, "SetWindowPos"): (
+            w.BOOL,
+            [w.HWND, w.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, w.UINT],
+        ),
+        (user32, "DestroyWindow"): (w.BOOL, [w.HWND]),
+        (gdi32, "CreateCompatibleDC"): (w.HDC, [w.HDC]),
+        (gdi32, "CreateDIBSection"): (
+            w.HBITMAP,
+            [w.HDC, ctypes.c_void_p, w.UINT, pt(ctypes.c_void_p), w.HANDLE, w.DWORD],
+        ),
+        (gdi32, "SelectObject"): (w.HGDIOBJ, [w.HDC, w.HGDIOBJ]),
+        (gdi32, "DeleteObject"): (w.BOOL, [w.HGDIOBJ]),
+        (gdi32, "DeleteDC"): (w.BOOL, [w.HDC]),
+    }
+    for (lib, name), (restype, argtypes) in sigs.items():
+        fn = getattr(lib, name)
+        fn.restype, fn.argtypes = restype, argtypes
 
 
 class _Win32Layered:
@@ -154,12 +269,7 @@ class _Win32Layered:
         self._user32 = user32 = ctypes.windll.user32
         self._gdi32 = gdi32 = ctypes.windll.gdi32
         kernel32 = ctypes.windll.kernel32
-        user32.CreateWindowExW.restype = wintypes.HWND
-        user32.GetDC.restype = wintypes.HDC
-        gdi32.CreateCompatibleDC.restype = wintypes.HDC
-        gdi32.CreateDIBSection.restype = wintypes.HBITMAP
-        gdi32.SelectObject.restype = wintypes.HGDIOBJ
-        kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+        _declare(user32, gdi32, kernel32)
         # The predefined STATIC class needs no window procedure of our own.
         self._hwnd = user32.CreateWindowExW(
             _EX_STYLE, "STATIC", "Argos overlay", _WS_POPUP, 0, 0, 1, 1,
@@ -210,7 +320,7 @@ class _Win32Layered:
 
     def show(self) -> None:
         self._user32.ShowWindow(self._hwnd, _SW_SHOWNOACTIVATE)
-        self._user32.SetWindowPos(self._hwnd, _HWND_TOPMOST, 0, 0, 0, 0, _SWP_KEEP)
+        self._user32.SetWindowPos(self._hwnd, wintypes.HWND(_HWND_TOPMOST), 0, 0, 0, 0, _SWP_KEEP)
 
     def hide(self) -> None:
         self._user32.ShowWindow(self._hwnd, _SW_HIDE)

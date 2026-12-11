@@ -21,6 +21,7 @@ Deliberate v1 simplifications (config-externalise later, per NF7):
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -91,6 +92,10 @@ class SegmentationPerceptionModel:
         # ([0,1] input); 1.0 for the v3 nets, whose wrapper normalises itself.
         self._pixel_scale = pixel_scale
         self._region_max_width = region_max_width
+        # frame_id -> class map (uint8, model resolution) of the last few frames, for the
+        # live segmentation overlay (inference may run a frame ahead of the overlay)
+        self._recent_maps: dict[int, np.ndarray] = {}
+        self._recent_lock = threading.Lock()
 
     @classmethod
     def from_weights(
@@ -162,6 +167,10 @@ class SegmentationPerceptionModel:
     def infer(self, frame: Frame, roi: ScreenBBox | None = None) -> Detections:
         source_h, source_w = frame.image.shape[:2]
         class_map, prob_map = self._predict(frame.image)
+        with self._recent_lock:
+            self._recent_maps[frame.meta.frame_id] = class_map
+            while len(self._recent_maps) > 4:
+                del self._recent_maps[next(iter(self._recent_maps))]
         # Regions from a map reduced by an integer step (nearest: no class mixing), so a
         # 1280x720 model map does not cost ~6x a 512x288 one to turn into detections.
         step = 1
@@ -172,6 +181,20 @@ class SegmentationPerceptionModel:
         scale_y = source_h / self._input_h * step
         items = self._detections_from_mask(class_map, prob_map, scale_x, scale_y)
         return Detections(frame_id=frame.meta.frame_id, items=tuple(items))
+
+    def class_map_for(self, frame_id: int) -> np.ndarray | None:
+        """The class map ``infer`` computed for ``frame_id`` (recent frames only)."""
+
+        with self._recent_lock:
+            return self._recent_maps.get(frame_id)
+
+    def class_colors(self) -> np.ndarray:
+        """``(num_classes, 3)`` RGB colour of each class id (the dataset's mask colours)."""
+
+        colors = np.zeros((max(self._schema.names) + 1, 3), dtype=np.uint8)
+        for rgb, class_id in self._schema.colors.items():
+            colors[class_id] = rgb
+        return colors
 
     def segment(self, frame: Frame) -> np.ndarray:
         """Per-pixel class ids at the frame's own resolution (uint8, nearest-upscaled).

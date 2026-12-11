@@ -92,6 +92,9 @@
     "font_scale": 0.4,
     "box_thickness": 1,
     "minimap_fraction": 0.25,
+    "screen_mode": "segmentation",
+    "segmentation_alpha": 0.45,
+    "segmentation_ignore_mask": "src/zero_ad_eyes/interface/assets/gui_ignore_1080.png",
     "event_palette": {
       "colors": {
         "system": [

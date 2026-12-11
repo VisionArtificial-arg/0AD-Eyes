@@ -110,6 +110,10 @@ def _default_overlay() -> OverlaySettings:
         font_scale=0.4,
         box_thickness=1,
         minimap_fraction=0.25,
+        screen_mode="segmentation",
+        segmentation_alpha=0.45,
+        # the game interface (top bar, minimap, panels) stays clear over the game
+        segmentation_ignore_mask="src/zero_ad_eyes/interface/assets/gui_ignore_1080.png",
         event_palette=EventOriginPalette(
             colors={
                 EventOrigin.SYSTEM: (255, 80, 80),

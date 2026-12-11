@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -133,6 +133,44 @@ class _OverlaySink:
         frame = self._frames.frame_for(world_model.meta.frame_id)
         if frame is not None:
             self._output.publish(frame, world_model)
+
+
+def _screen_overlay_feed(
+    screen: Any, config: Config, get_pipeline: Callable[[], PerceptionPipeline]
+) -> Callable[[Frame, Any], None]:
+    """What the live window over the game shows for each published frame.
+
+    ``segmentation``: the class map the model computed for that very frame (looked up by
+    id, since inference may run a frame ahead), coloured by the overlay's painter;
+    falls back to the annotated entities when the model keeps no class maps.
+    ``entities``: the annotated frame (boxes, labels, HUD, event log).
+    """
+
+    from zero_ad_eyes.interface.screen_overlay import SegmentationPainter
+
+    cfg = config.overlay
+    painter: list[SegmentationPainter] = []
+
+    def feed(frame: Frame, annotated: Any) -> None:
+        model = get_pipeline()._model
+        class_map_for = getattr(model, "class_map_for", None)
+        if cfg.screen_mode == "segmentation" and class_map_for is not None:
+            class_map = class_map_for(frame.meta.frame_id)
+            if class_map is None:
+                return
+            if not painter:
+                painter.append(
+                    SegmentationPainter(
+                        getattr(model, "class_colors")(),  # noqa: B009 - optional method
+                        cfg.segmentation_alpha,
+                        cfg.segmentation_ignore_mask,
+                    )
+                )
+            screen.show_segmentation(class_map, painter[0])
+        else:
+            screen.show(frame.image, annotated)
+
+    return feed
 
 
 def _build_pipeline(
@@ -1054,6 +1092,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
                     screen = ScreenOverlay(config.acquisition.window_title)
                     closers.append(screen)
+                    on_screen = _screen_overlay_feed(screen, config, lambda: pipeline)
                 overlay_output = OverlayVideoSink(
                     settings=config.overlay,
                     video_path=overlay_path,
@@ -1061,7 +1100,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     fourcc=config.acquisition.record_fourcc,
                     show=args.overlay and screen is None,
                     writer_factory=overlay_writer,
-                    on_screen=screen.show if screen is not None else None,
+                    on_screen=on_screen if screen is not None else None,
                 )
             pipeline = _build_live_pipeline(
                 detector=args.detector,
