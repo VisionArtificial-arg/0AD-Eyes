@@ -74,9 +74,16 @@ class Track:
         Staleness counts frames since the last real observation; confidence is
         multiplied by ``decay`` so a remembered fact grows less trustworthy the
         longer it goes unseen. Once staleness exceeds the memory budget the track
-        is declared ``DEAD``.
+        is declared ``DEAD``. A ``TENTATIVE`` track (never confirmed) dies on its
+        first miss: memory is for things seen enough to trust, not for one-frame
+        blobs, which otherwise piled up into hundreds of remembered ghosts.
         """
 
+        if self.status is TrackStatus.TENTATIVE:
+            self.staleness += 1
+            self.age += 1
+            self.status = TrackStatus.DEAD
+            return
         self.staleness += 1
         self.age += 1
         self.confidence = Confidence(

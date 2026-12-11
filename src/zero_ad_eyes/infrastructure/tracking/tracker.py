@@ -117,4 +117,6 @@ class IouTracker:
     def _spawn(self, detection: Detection, frame_id: int) -> Track:
         track = Track(self._next_id, detection, frame_id)
         self._next_id += 1
+        if track.hits >= self._min_hits:  # min_hits <= 1: one sighting already confirms it
+            track.status = TrackStatus.CONFIRMED
         return track

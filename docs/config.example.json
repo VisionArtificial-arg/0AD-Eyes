@@ -436,7 +436,7 @@
   },
   "tracking": {
     "iou_threshold": 0.3,
-    "min_hits": 1,
+    "min_hits": 3,
     "max_staleness": 15,
     "decay": 0.85,
     "combat_drop": 0.05,

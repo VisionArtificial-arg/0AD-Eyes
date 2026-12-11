@@ -263,7 +263,7 @@ def default_config() -> Config:
         hud=_default_hud(),
         tracking=TrackingSettings(
             iou_threshold=0.3,
-            min_hits=1,
+            min_hits=3,  # confirmed after 3 sightings; unconfirmed blobs are not remembered
             max_staleness=15,
             decay=0.85,
             combat_drop=0.05,

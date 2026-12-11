@@ -60,3 +60,23 @@ def test_reacquired_track_returns_to_confirmed_with_same_id() -> None:
 
     assert reacquired[0].entity_id == 0
     assert tracker.statuses() == {0: TrackStatus.CONFIRMED}
+
+
+def test_one_sighting_confirms_when_min_hits_is_one() -> None:
+    tracker = IouTracker(iou_threshold=0.3, min_hits=1, max_staleness=15, decay=0.85)
+    tracker.update(_dets(0, _det(0, 0)), make_frame(0))
+    assert tracker.statuses() == {0: TrackStatus.CONFIRMED}
+
+
+def test_unconfirmed_track_is_forgotten_on_its_first_miss() -> None:
+    # A one-frame blob is not remembered (it piled up into hundreds of ghosts), while a
+    # confirmed track keeps its memory budget.
+    tracker = IouTracker(iou_threshold=0.3, min_hits=3, max_staleness=15, decay=0.85)
+    tracker.update(_dets(0, _det(0, 0)), make_frame(0))
+    assert tracker.update(_dets(1), make_frame(1)) == ()
+    assert tracker.statuses() == {}
+
+    for f in range(2, 5):  # three sightings confirm it
+        tracker.update(_dets(f, _det(50, 50)), make_frame(f))
+    remembered = tracker.update(_dets(5), make_frame(5))
+    assert len(remembered) == 1 and remembered[0].staleness == 1
