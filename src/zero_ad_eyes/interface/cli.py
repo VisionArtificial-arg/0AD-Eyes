@@ -809,6 +809,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="skip the OCR HUD reader (seconds per frame); entities and events still run",
     )
+    run.add_argument(
+        "--trace",
+        default=None,
+        help="write a JSON line per frame: stage timings, capture age, entity counts (NF6)",
+    )
 
     ev = sub.add_parser("eval", help="run the ML8 accuracy harness (NF3 metrics)")
     ev.add_argument("--dataset", default=None, help="JSON with {predicted, truth} world models")
@@ -973,6 +978,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"writing world models to {output_path}", file=sys.stderr)
         if args.stdout:
             sinks.append(CallbackWorldModelSink(lambda wm: print(wm.model_dump_json())))
+        trace = None
+        if args.trace is not None:
+            from zero_ad_eyes.infrastructure.perf.frame_trace import FrameTrace
+
+            trace = FrameTrace(args.trace)
+            closers.append(trace)
+            sinks.append(trace)
+            print(f"writing a per-frame trace to {trace.path}", file=sys.stderr)
         world_model_sink: WorldModelSink = (
             sinks[0] if len(sinks) == 1 else CompositeWorldModelSink(*sinks)
         )
@@ -1007,6 +1020,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 overlay_output=overlay_output,
                 sink=world_model_sink,
                 read_hud=not args.no_hud,
+                profiler=trace,
             )
         elif args.recording is not None:
             pipeline = _build_offline_pipeline(
@@ -1015,6 +1029,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 config=config,
                 sink=world_model_sink,
                 read_hud=not args.no_hud,
+                profiler=trace,
             )
         else:
             n_frames = args.frames if args.frames is not None else 3
