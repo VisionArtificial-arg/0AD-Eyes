@@ -119,6 +119,19 @@ class WgcGrabber:
             return np.array(image, copy=True)
         return np.array(image[y0:y1, x0:x1], copy=True)
 
+    def peek(self) -> RawImage | None:
+        """The newest captured frame as it stands (no copy, not cropped; read only)."""
+
+        with self._lock:
+            image = self._latest
+        if image is None or self._hwnd is None:
+            return None
+        crop = self._locate_crop(self._hwnd)
+        h, w = image.shape[:2]
+        x0, y0 = max(0, crop.left), max(0, crop.top)
+        x1, y1 = min(w, x0 + crop.width), min(h, y0 + crop.height)
+        return image[y0:y1, x0:x1] if x1 > x0 and y1 > y0 else image
+
     def close(self) -> None:
         if self._control is not None:
             try:

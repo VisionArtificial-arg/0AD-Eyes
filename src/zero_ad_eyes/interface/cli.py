@@ -150,7 +150,7 @@ def _screen_overlay_feed(screen: Any, config: Config) -> Callable[[Frame, Any], 
     return feed
 
 
-def _feed_screen_from_inference(screen: Any, config: Config, model: Any) -> None:
+def _feed_screen_from_inference(screen: Any, config: Config, model: Any, capture: Any) -> None:
     """Paint each class map on the live window the moment the model computes it.
 
     Waiting for the published frame added the rest of the pipeline (and, with prefetched
@@ -162,16 +162,38 @@ def _feed_screen_from_inference(screen: Any, config: Config, model: Any) -> None
         return
     if not hasattr(model, "set_class_map_listener"):
         return  # a detector without a class map (stub, classical): nothing to paint
-    from zero_ad_eyes.interface.screen_overlay import SegmentationPainter
+    from zero_ad_eyes.interface.screen_overlay import CameraMotion, SegmentationPainter
 
     painter = SegmentationPainter(
         model.class_colors(),
         config.overlay.segmentation_alpha,
         config.overlay.segmentation_ignore_mask,
     )
-    model.set_class_map_listener(
-        lambda _frame_id, class_map: screen.show_segmentation(class_map, painter)
-    )
+    latest = _newest_capture(capture) if config.overlay.motion_compensation else None
+    motion = CameraMotion() if latest is not None else None
+
+    def paint(frame: Frame, class_map: Any) -> None:
+        screen.show_segmentation(class_map, painter, frame.image, latest, motion)
+
+    model.set_class_map_listener(paint)
+
+
+def _newest_capture(source: Any) -> Callable[[], Any] | None:
+    """A peek at the capture's newest frame, if the live source's grabber offers one.
+
+    Walks the decorator chain (prefetch, backpressure, recorder) down to the screen
+    capture source and its grabber.
+    """
+
+    for _ in range(8):
+        grabber = getattr(source, "_grabber", None)
+        if grabber is not None:
+            peek = getattr(grabber, "peek", None)
+            return peek if callable(peek) else None
+        source = getattr(source, "_source", None)
+        if source is None:
+            return None
+    return None
 
 
 def _build_pipeline(
@@ -1114,7 +1136,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 profiler=trace,
             )
             if screen is not None:
-                _feed_screen_from_inference(screen, config, pipeline._model)
+                _feed_screen_from_inference(screen, config, pipeline._model, pipeline._source)
         elif args.recording is not None:
             pipeline = _build_offline_pipeline(
                 args.recording,

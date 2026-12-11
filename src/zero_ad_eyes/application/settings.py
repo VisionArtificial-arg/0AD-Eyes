@@ -89,6 +89,9 @@ class OverlaySettings(BaseModel):
     # optional image (white = game interface) left transparent: the model never learnt
     # the interface, so its colours there are noise ("" = colour everything)
     segmentation_ignore_mask: str
+    # move the class map by the camera's motion since the frame the model saw (phase
+    # correlation against the newest capture), so the colours do not trail a pan
+    motion_compensation: bool
     # Event log panel (EVT-7): the newest events, top-right, coloured by origin.
     event_palette: EventOriginPalette
     event_log_lines: int = Field(ge=0)  # 0 hides the panel

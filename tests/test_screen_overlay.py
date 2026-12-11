@@ -37,3 +37,20 @@ def test_segmentation_painter_premultiplies_alpha() -> None:
     colors = np.array([[0, 0, 0], [200, 100, 0]], np.uint8)
     bgra = SegmentationPainter(colors, alpha=0.5).paint(np.ones((1, 1), np.uint8), 1, 1)
     assert tuple(bgra[0, 0]) == (0, 50, 100, 128)
+
+
+def test_camera_motion_measures_a_pan_and_the_painter_follows_it() -> None:
+    from zero_ad_eyes.interface.screen_overlay import CameraMotion, SegmentationPainter
+
+    rng = np.random.default_rng(0)
+    scene = rng.integers(0, 255, size=(1080, 1920 + 64, 3), dtype=np.uint8)
+    scene = np.ascontiguousarray(np.repeat(np.repeat(scene[::8, ::8], 8, 0), 8, 1)[:1080, :1984])
+    seen, now = scene[:, 32 : 32 + 1920], scene[:, 0:1920]  # camera pans: content moves +32 px
+    fx, fy = CameraMotion().shift(np.ascontiguousarray(seen), np.ascontiguousarray(now))
+    assert abs(fx * 1920 - 32) < 4 and abs(fy * 1080) < 4
+
+    colors = np.array([[0, 0, 0], [255, 0, 0]], np.uint8)
+    class_map = np.zeros((10, 20), np.uint8)
+    class_map[:, 5] = 1  # one column of class 1
+    moved = SegmentationPainter(colors, 1.0).paint(class_map, 20, 10, shift=(3 / 20, 0.0))
+    assert moved[0, 8, 3] == 255 and moved[0, 5, 3] == 0  # the column moved 3 px right

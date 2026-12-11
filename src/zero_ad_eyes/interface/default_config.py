@@ -114,6 +114,7 @@ def _default_overlay() -> OverlaySettings:
         segmentation_alpha=0.45,
         # the game interface (top bar, minimap, panels) stays clear over the game
         segmentation_ignore_mask="src/zero_ad_eyes/interface/assets/gui_ignore_1080.png",
+        motion_compensation=True,
         event_palette=EventOriginPalette(
             colors={
                 EventOrigin.SYSTEM: (255, 80, 80),

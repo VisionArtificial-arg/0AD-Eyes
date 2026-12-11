@@ -78,6 +78,48 @@ def overlay_bgra(frame_bgr: np.ndarray, annotated_bgr: np.ndarray) -> np.ndarray
     return out
 
 
+class CameraMotion:
+    """How far the scene moved between two captures, by phase correlation.
+
+    The class map is from the frame the model saw; by the time it is painted the camera
+    may have panned. In an RTS a camera move is close to a pure translation of the
+    screen, so the shift between that frame and the newest capture, measured on a small
+    grey copy of the play area (the interface does not move with the camera and would
+    pull the estimate to zero), says how far to move the map. Weak or implausible
+    estimates (a cut, a minimap jump) give no shift.
+    """
+
+    _W, _H = 480, 270
+    _ROWS = (0.06, 0.72)  # the play area between the top bar and the bottom panels
+
+    def __init__(self, min_response: float = 0.05, max_fraction: float = 0.25) -> None:
+        self._min_response = min_response
+        self._max_fraction = max_fraction
+        self._window: np.ndarray | None = None
+
+    def _grey(self, image: np.ndarray) -> np.ndarray:
+        import cv2
+
+        small = cv2.resize(image[..., :3], (self._W, self._H), interpolation=cv2.INTER_AREA)
+        grey = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        y0, y1 = (int(r * self._H) for r in self._ROWS)
+        return grey[y0:y1]
+
+    def shift(self, reference: np.ndarray, current: np.ndarray) -> tuple[float, float]:
+        """(dx, dy) of the content from ``reference`` to ``current``, as image fractions."""
+
+        import cv2
+
+        a, b = self._grey(reference), self._grey(current)
+        if self._window is None or self._window.shape != a.shape:
+            self._window = cv2.createHanningWindow((a.shape[1], a.shape[0]), cv2.CV_32F)
+        (dx, dy), response = cv2.phaseCorrelate(a, b, self._window)
+        fx, fy = dx / self._W, dy / (self._H)
+        if response < self._min_response or max(abs(fx), abs(fy)) > self._max_fraction:
+            return 0.0, 0.0
+        return fx, fy
+
+
 class SegmentationPainter:
     """Colours a class map for the overlay: the class's colour at ``alpha``, premultiplied.
 
@@ -103,10 +145,22 @@ class SegmentationPainter:
             self._ignore_src = mask
         self._ignore: np.ndarray | None = None
 
-    def paint(self, class_map: np.ndarray, width: int, height: int) -> np.ndarray:
+    def paint(
+        self,
+        class_map: np.ndarray,
+        width: int,
+        height: int,
+        shift: tuple[float, float] = (0.0, 0.0),
+    ) -> np.ndarray:
+        """Coloured map at ``width``x``height``, moved by ``shift`` (fractions of the size)."""
+
         import cv2
 
         up = cv2.resize(class_map, (width, height), interpolation=cv2.INTER_NEAREST)
+        dx, dy = shift[0] * width, shift[1] * height
+        if abs(dx) >= 0.5 or abs(dy) >= 0.5:
+            moved = np.array([[1.0, 0.0, dx], [0.0, 1.0, dy]], dtype=np.float32)
+            up = cv2.warpAffine(up, moved, (width, height), flags=cv2.INTER_NEAREST, borderValue=0)
         bgra = self._lut[up]
         if self._ignore_src is not None:
             if self._ignore is None or self._ignore.shape != (height, width):
@@ -135,10 +189,30 @@ class ScreenOverlay:
 
         self._submit(lambda _w, _h: overlay_bgra(frame_bgr, annotated_bgr))
 
-    def show_segmentation(self, class_map: np.ndarray, painter: SegmentationPainter) -> None:
-        """Hand over the newest class map; it is scaled and coloured on the window thread."""
+    def show_segmentation(
+        self,
+        class_map: np.ndarray,
+        painter: SegmentationPainter,
+        seen: np.ndarray | None = None,
+        latest: Callable[[], np.ndarray | None] | None = None,
+        motion: CameraMotion | None = None,
+    ) -> None:
+        """Hand over the newest class map; it is scaled and coloured on the window thread.
 
-        self._submit(lambda w, h: painter.paint(class_map, w, h))
+        With ``seen`` (the frame the model saw), ``latest`` (the newest capture) and
+        ``motion``, the map is first moved by the camera's motion since ``seen``, so the
+        colours stay on the terrain while the camera pans.
+        """
+
+        def build(w: int, h: int) -> np.ndarray:
+            shift = (0.0, 0.0)
+            if seen is not None and latest is not None and motion is not None:
+                now = latest()
+                if now is not None:
+                    shift = motion.shift(seen, now)
+            return painter.paint(class_map, w, h, shift)
+
+        self._submit(build)
 
     def _submit(self, build: Callable[[int, int], np.ndarray]) -> None:
         with self._cond:
