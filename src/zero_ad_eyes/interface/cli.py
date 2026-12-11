@@ -1005,12 +1005,31 @@ def main(argv: Sequence[str] | None = None) -> int:
                         else _overlay_recording_path(record_path, config)
                     )
                     print(f"recording overlay video to {overlay_path}", file=sys.stderr)
+                overlay_writer = None
+                if config.acquisition.record_encoder == "ffmpeg":
+                    # The same GPU encoder as the raw recording: FFV1 on the CPU cost
+                    # about 78 ms a frame on the pipeline thread (most of the sink stage).
+                    from zero_ad_eyes.infrastructure.acquisition.video_recorder import (
+                        ffmpeg_sink_factory,
+                    )
+
+                    ffmpeg_factory = ffmpeg_sink_factory(
+                        config.acquisition.record_ffmpeg_args,
+                        config.acquisition.record_ffmpeg_path,
+                    )
+
+                    def overlay_writer(
+                        path: str, _fourcc: int, fps: float, size: tuple[int, int]
+                    ) -> Any:
+                        return ffmpeg_factory(path, "", fps, size)
+
                 overlay_output = OverlayVideoSink(
                     settings=config.overlay,
                     video_path=overlay_path,
                     fps=config.acquisition.live_fps,
                     fourcc=config.acquisition.record_fourcc,
                     show=args.overlay,
+                    writer_factory=overlay_writer,
                 )
             pipeline = _build_live_pipeline(
                 detector=args.detector,
