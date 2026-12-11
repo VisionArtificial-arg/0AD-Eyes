@@ -22,6 +22,7 @@ Deliberate v1 simplifications (config-externalise later, per NF7):
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -96,6 +97,10 @@ class SegmentationPerceptionModel:
         # live segmentation overlay (inference may run a frame ahead of the overlay)
         self._recent_maps: dict[int, np.ndarray] = {}
         self._recent_lock = threading.Lock()
+        # called with (frame_id, class map) the moment a map is computed, on whichever
+        # thread ran inference: the live overlay paints it without waiting for the rest
+        # of the pipeline (tracking, enrichment, events), which would add visible lag
+        self._class_map_listener: Callable[[int, np.ndarray], None] | None = None
 
     @classmethod
     def from_weights(
@@ -171,6 +176,8 @@ class SegmentationPerceptionModel:
             self._recent_maps[frame.meta.frame_id] = class_map
             while len(self._recent_maps) > 4:
                 del self._recent_maps[next(iter(self._recent_maps))]
+        if self._class_map_listener is not None:
+            self._class_map_listener(frame.meta.frame_id, class_map)
         # Regions from a map reduced by an integer step (nearest: no class mixing), so a
         # 1280x720 model map does not cost ~6x a 512x288 one to turn into detections.
         step = 1
@@ -181,6 +188,11 @@ class SegmentationPerceptionModel:
         scale_y = source_h / self._input_h * step
         items = self._detections_from_mask(class_map, prob_map, scale_x, scale_y)
         return Detections(frame_id=frame.meta.frame_id, items=tuple(items))
+
+    def set_class_map_listener(self, listener: Callable[[int, np.ndarray], None] | None) -> None:
+        """Be told of every class map as soon as it is computed (see the attribute)."""
+
+        self._class_map_listener = listener
 
     def class_map_for(self, frame_id: int) -> np.ndarray | None:
         """The class map ``infer`` computed for ``frame_id`` (recent frames only)."""

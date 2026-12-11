@@ -135,42 +135,43 @@ class _OverlaySink:
             self._output.publish(frame, world_model)
 
 
-def _screen_overlay_feed(
-    screen: Any, config: Config, get_pipeline: Callable[[], PerceptionPipeline]
-) -> Callable[[Frame, Any], None]:
-    """What the live window over the game shows for each published frame.
+def _screen_overlay_feed(screen: Any, config: Config) -> Callable[[Frame, Any], None]:
+    """What the live window over the game shows from each published frame.
 
-    ``segmentation``: the class map the model computed for that very frame (looked up by
-    id, since inference may run a frame ahead), coloured by the overlay's painter;
-    falls back to the annotated entities when the model keeps no class maps.
-    ``entities``: the annotated frame (boxes, labels, HUD, event log).
+    ``entities``: the annotated frame (boxes, labels, HUD, event log). In
+    ``segmentation`` mode the window is fed straight from inference instead (see
+    :func:`_feed_screen_from_inference`), so published frames add nothing here.
     """
 
-    from zero_ad_eyes.interface.screen_overlay import SegmentationPainter
-
-    cfg = config.overlay
-    painter: list[SegmentationPainter] = []
-
     def feed(frame: Frame, annotated: Any) -> None:
-        model = get_pipeline()._model
-        class_map_for = getattr(model, "class_map_for", None)
-        if cfg.screen_mode == "segmentation" and class_map_for is not None:
-            class_map = class_map_for(frame.meta.frame_id)
-            if class_map is None:
-                return
-            if not painter:
-                painter.append(
-                    SegmentationPainter(
-                        getattr(model, "class_colors")(),  # noqa: B009 - optional method
-                        cfg.segmentation_alpha,
-                        cfg.segmentation_ignore_mask,
-                    )
-                )
-            screen.show_segmentation(class_map, painter[0])
-        else:
+        if config.overlay.screen_mode == "entities":
             screen.show(frame.image, annotated)
 
     return feed
+
+
+def _feed_screen_from_inference(screen: Any, config: Config, model: Any) -> None:
+    """Paint each class map on the live window the moment the model computes it.
+
+    Waiting for the published frame added the rest of the pipeline (and, with prefetched
+    inference, one more frame) to what the player sees as lag: the colours trailed the
+    terrain while the camera moved.
+    """
+
+    if config.overlay.screen_mode != "segmentation":
+        return
+    if not hasattr(model, "set_class_map_listener"):
+        return  # a detector without a class map (stub, classical): nothing to paint
+    from zero_ad_eyes.interface.screen_overlay import SegmentationPainter
+
+    painter = SegmentationPainter(
+        model.class_colors(),
+        config.overlay.segmentation_alpha,
+        config.overlay.segmentation_ignore_mask,
+    )
+    model.set_class_map_listener(
+        lambda _frame_id, class_map: screen.show_segmentation(class_map, painter)
+    )
 
 
 def _build_pipeline(
@@ -1022,6 +1023,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error("--record-overlay/--overlay-output require --record")
         config = _load_config(args.config)
         overlay_output = None
+        screen: Any = None
         closers: list[Any] = []
         sinks: list[WorldModelSink] = []
         from zero_ad_eyes.infrastructure.contract import (
@@ -1084,7 +1086,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                     ) -> Any:
                         return ffmpeg_factory(path, "", fps, size)
 
-                screen = None
                 if args.overlay and sys.platform == "win32":
                     # Draw over the game itself: a click-through layered window on top of
                     # its client area, instead of a separate OpenCV window.
@@ -1092,7 +1093,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
                     screen = ScreenOverlay(config.acquisition.window_title)
                     closers.append(screen)
-                    on_screen = _screen_overlay_feed(screen, config, lambda: pipeline)
+                    on_screen = _screen_overlay_feed(screen, config)
                 overlay_output = OverlayVideoSink(
                     settings=config.overlay,
                     video_path=overlay_path,
@@ -1112,6 +1113,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 read_hud=not args.no_hud,
                 profiler=trace,
             )
+            if screen is not None:
+                _feed_screen_from_inference(screen, config, pipeline._model)
         elif args.recording is not None:
             pipeline = _build_offline_pipeline(
                 args.recording,
