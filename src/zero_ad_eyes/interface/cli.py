@@ -21,6 +21,7 @@ from zero_ad_eyes.application.pipeline import PerceptionPipeline
 from zero_ad_eyes.application.ports import (
     EventSource,
     FrameSource,
+    HudReader,
     PerceptionModel,
     StageProfiler,
     WorldModelSink,
@@ -127,8 +128,12 @@ def _build_pipeline(
     config: Config | None = None,
     sink: WorldModelSink | None = None,
     read_hud: bool = True,
+    background_hud: bool = False,
 ) -> PerceptionPipeline:
     """Wire the HUD/minimap classical chain over any ``FrameSource``.
+
+    ``background_hud`` (live only) moves the slow OCR HUD reader onto a worker thread
+    (``hud.live_background_interval_s``); offline runs keep it synchronous (NF5).
 
     Classical CV owns preprocessing, HUD calibration + self-check, HUD/minimap
     readers, post-detection enrichment, tracking, minimap fusion (G4/G5), and
@@ -163,13 +168,23 @@ def _build_pipeline(
     # HudCalibrator.from_settings, so a normal run does not create surprise files.
     profile_store = CalibrationProfileStore(cfg.paths.calibration_dir)
 
+    hud_reader: HudReader | None = None
+    if read_hud:
+        hud_reader = ClassicalHudReader.from_settings(cfg.hud)
+        if background_hud and cfg.hud.live_background_interval_s > 0.0:
+            from zero_ad_eyes.infrastructure.hud.background import BackgroundHudReader
+
+            hud_reader = BackgroundHudReader(
+                hud_reader, interval_s=cfg.hud.live_background_interval_s
+            )
+
     return PerceptionPipeline(
         source,
         _perception_model(detector, cfg),
         preprocessor=PreprocessingPipeline(),
         calibrator=HudCalibrator.from_settings(cfg.calibration, store=profile_store),
         self_check=LayoutSelfCheck.from_settings(cfg.calibration),
-        hud_reader=ClassicalHudReader.from_settings(cfg.hud) if read_hud else None,
+        hud_reader=hud_reader,
         minimap_reader=ClassicalMinimapReader.from_settings(cfg.minimap),
         recalibrate_interval=cfg.pipeline.recalibrate_interval,
         tracker=IouTracker.from_settings(cfg.tracking),
@@ -280,6 +295,7 @@ def _build_live_pipeline(
         config=cfg,
         sink=output_sink,
         read_hud=read_hud,
+        background_hud=True,
     )
 
 

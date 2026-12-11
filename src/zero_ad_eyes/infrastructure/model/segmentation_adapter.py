@@ -205,7 +205,10 @@ class SegmentationPerceptionModel:
                 x, y, w, h, area = stats[label]
                 if area < self._min_region_area:
                     continue
-                region_conf = float(prob_map[labels == label].mean())
+                # Mean probability over the component, read inside its own box: a mask
+                # over the whole map per region cost one full-map scan per region.
+                box = labels[y : y + h, x : x + w] == label
+                region_conf = float(prob_map[y : y + h, x : x + w][box].mean())
                 if region_conf < self._score_threshold:
                     continue
                 items.append(

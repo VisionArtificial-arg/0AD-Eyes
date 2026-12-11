@@ -377,6 +377,9 @@ class HudSettings(BaseModel):
     top_bar: TopBarLayoutSettings
     selection: SelectionPanelLayoutSettings
     ocr_config: str  # Tesseract page-segmentation mode
+    # live runs: OCR on a worker thread, a new read at most every this many seconds,
+    # each frame taking the latest finished one (0 = read every frame, blocking)
+    live_background_interval_s: float = Field(ge=0.0)
 
 
 class TrackingSettings(BaseModel):

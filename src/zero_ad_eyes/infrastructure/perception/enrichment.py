@@ -58,6 +58,8 @@ class ClassicalEntityEnricher:
         # the GIL, so threads (not processes) already parallelise the CPU work without
         # pickling the frame across a process boundary.
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="enrich")
+        # entity id -> (ownership, health) last read from that entity's own pixels
+        self._last_read: dict[int, tuple[Ownership, Any]] = {}
 
     @classmethod
     def from_settings(cls, settings: PerceptionSettings) -> ClassicalEntityEnricher:
@@ -71,10 +73,42 @@ class ClassicalEntityEnricher:
         )
 
     def enrich(self, entities: Sequence[Entity], frame: Frame) -> tuple[Entity, ...]:
-        if len(entities) < 2:
-            return tuple(self._enrich_one(entity, frame) for entity in entities)
-        futures = [self._executor.submit(self._enrich_one, entity, frame) for entity in entities]
-        return tuple(future.result() for future in futures)
+        """Read pixels only for entities seen this frame (``staleness == 0``).
+
+        A remembered entity the tracker did not match this frame is not on screen where
+        its box says (it moved, left the view or is fogged), so its crop would describe
+        something else. It keeps what was last read from its own pixels instead, and the
+        per-frame cost scales with what is visible, not with the tracker's memory.
+        """
+
+        fresh = [entity for entity in entities if entity.staleness == 0]
+        if len(fresh) < 2:
+            read = [self._enrich_one(entity, frame) for entity in fresh]
+        else:
+            futures = [self._executor.submit(self._enrich_one, entity, frame) for entity in fresh]
+            read = [future.result() for future in futures]
+        by_id = {entity.entity_id: entity for entity in read}
+        for entity in read:
+            self._last_read[entity.entity_id] = (entity.ownership, entity.health)
+        out = tuple(by_id.get(e.entity_id) or self._remembered(e) for e in entities)
+        alive = {entity.entity_id for entity in entities}
+        for entity_id in [k for k in self._last_read if k not in alive]:
+            del self._last_read[entity_id]
+        return out
+
+    def _remembered(self, entity: Entity) -> Entity:
+        """A stale entity with the attributes last read from its own pixels (fill-if-absent)."""
+
+        last = self._last_read.get(entity.entity_id)
+        if last is None:
+            return entity
+        ownership, health = last
+        update: dict[str, Any] = {}
+        if entity.ownership is Ownership.UNKNOWN and ownership is not Ownership.UNKNOWN:
+            update["ownership"] = ownership
+        if entity.health is None and health is not None:
+            update["health"] = health
+        return entity.model_copy(update=update) if update else entity
 
     def _enrich_one(self, entity: Entity, frame: Frame) -> Entity:
         bbox = entity.screen_bbox

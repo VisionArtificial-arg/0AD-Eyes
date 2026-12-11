@@ -121,3 +121,27 @@ def test_unknown_stays_unknown_on_black_frame() -> None:
     enriched = _enricher().enrich((_entity(ownership=Ownership.UNKNOWN),), black)
     assert enriched[0].ownership is Ownership.UNKNOWN  # honest "cannot tell", no fabrication
     assert enriched[0].health is None
+
+
+def _blank_frame() -> Frame:
+    return Frame(
+        image=np.zeros((90, 120, 3), dtype=np.uint8),
+        meta=FrameMeta(frame_id=2, timestamp=2.0, source="test", width=120, height=90),
+    )
+
+
+def test_stale_entity_keeps_what_its_own_pixels_said() -> None:
+    # Seen: ownership is read from the blue box. Then unseen (staleness 1) over a blank
+    # frame: its crop no longer shows it, so it keeps the last reading instead of losing it.
+    enricher = _enricher()
+    seen = enricher.enrich((_entity(),), _frame_with_box())
+    assert seen[0].ownership is Ownership.SELF
+    stale = enricher.enrich((_entity(staleness=1),), _blank_frame())
+    assert stale[0].ownership is Ownership.SELF
+
+
+def test_stale_entity_crop_is_not_read() -> None:
+    # A remembered entity is never measured: a blue box under its stale bbox must not
+    # give it an owner it was never observed with.
+    stale = _enricher().enrich((_entity(staleness=3),), _frame_with_box())
+    assert stale[0].ownership is Ownership.UNKNOWN

@@ -38,13 +38,40 @@ def iou(a: ScreenBBox, b: ScreenBBox) -> float:
     return intersection / union
 
 
-def iou_matrix(tracks: Sequence[ScreenBBox], detections: Sequence[ScreenBBox]) -> np.ndarray:
-    """Row = track, column = detection; entry = IoU. Shape ``(len(t), len(d))``."""
+def _boxes(boxes: Sequence[ScreenBBox]) -> np.ndarray:
+    """``(n, 4)`` array of ``x0, y0, x1, y1``."""
 
-    matrix = np.zeros((len(tracks), len(detections)), dtype=np.float64)
-    for i, track_box in enumerate(tracks):
-        for j, det_box in enumerate(detections):
-            matrix[i, j] = iou(track_box, det_box)
+    return np.array(
+        [(b.x, b.y, b.x + b.width, b.y + b.height) for b in boxes], dtype=np.float64
+    ).reshape(-1, 4)
+
+
+def iou_matrix(tracks: Sequence[ScreenBBox], detections: Sequence[ScreenBBox]) -> np.ndarray:
+    """Row = track, column = detection; entry = IoU. Shape ``(len(t), len(d))``.
+
+    Vectorised over all pairs (the same arithmetic as :func:`iou`): with hundreds of
+    remembered tracks a per-pair Python loop cost tens of milliseconds per frame.
+    """
+
+    t, d = _boxes(tracks), _boxes(detections)
+    if len(t) == 0 or len(d) == 0:
+        return np.zeros((len(t), len(d)), dtype=np.float64)
+    inter_w = np.clip(
+        np.minimum(t[:, None, 2], d[None, :, 2]) - np.maximum(t[:, None, 0], d[None, :, 0]),
+        0.0,
+        None,
+    )
+    inter_h = np.clip(
+        np.minimum(t[:, None, 3], d[None, :, 3]) - np.maximum(t[:, None, 1], d[None, :, 1]),
+        0.0,
+        None,
+    )
+    intersection = inter_w * inter_h
+    area_t = (t[:, 2] - t[:, 0]) * (t[:, 3] - t[:, 1])
+    area_d = (d[:, 2] - d[:, 0]) * (d[:, 3] - d[:, 1])
+    union = area_t[:, None] + area_d[None, :] - intersection
+    with np.errstate(divide="ignore", invalid="ignore"):
+        matrix = np.where((intersection > 0.0) & (union > 0.0), intersection / union, 0.0)
     return matrix
 
 
@@ -85,11 +112,9 @@ def greedy_match(
     matrix = iou_matrix(tracks, detections)
 
     # Candidate pairs above threshold, ordered by -IoU then indices (determinism).
+    rows, cols = np.nonzero(matrix >= iou_threshold)
     candidates = sorted(
-        (-float(matrix[i, j]), i, j)
-        for i in range(n_tracks)
-        for j in range(n_dets)
-        if matrix[i, j] >= iou_threshold
+        zip((-matrix[rows, cols]).tolist(), rows.tolist(), cols.tolist(), strict=True)
     )
 
     used_tracks: set[int] = set()

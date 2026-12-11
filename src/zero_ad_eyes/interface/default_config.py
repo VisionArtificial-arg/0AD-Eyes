@@ -246,6 +246,7 @@ def _default_hud() -> HudSettings:
             queue=FractionalRegionSetting(x=0.05, y=0.7, width=0.9, height=0.28),
         ),
         ocr_config="--psm 7",
+        live_background_interval_s=1.0,  # OCR takes seconds; resources change slowly
     )
 
 
