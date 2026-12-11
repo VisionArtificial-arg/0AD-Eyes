@@ -41,6 +41,7 @@ _WDA_EXCLUDEFROMCAPTURE = 0x11
 _PM_REMOVE = 0x0001
 _HWND_TOPMOST = -1
 _SWP_KEEP = 0x0001 | 0x0002 | 0x0010  # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+_REPAINT_S = 1 / 60  # between model updates, re-align and repaint the last map this often
 
 
 class _BLENDFUNCTION(ctypes.Structure):
@@ -96,6 +97,8 @@ class CameraMotion:
         self._min_response = min_response
         self._max_fraction = max_fraction
         self._window: np.ndarray | None = None
+        self._ref_id = 0
+        self._ref_grey: np.ndarray | None = None
 
     def _grey(self, image: np.ndarray) -> np.ndarray:
         import cv2
@@ -110,7 +113,10 @@ class CameraMotion:
 
         import cv2
 
-        a, b = self._grey(reference), self._grey(current)
+        # The reference is the same frame for every repaint of one map: reduce it once.
+        if self._ref_id != id(reference) or self._ref_grey is None:
+            self._ref_id, self._ref_grey = id(reference), self._grey(reference)
+        a, b = self._ref_grey, self._grey(current)
         if self._window is None or self._window.shape != a.shape:
             self._window = cv2.createHanningWindow((a.shape[1], a.shape[0]), cv2.CV_32F)
         (dx, dy), response = cv2.phaseCorrelate(a, b, self._window)
@@ -152,23 +158,31 @@ class SegmentationPainter:
         height: int,
         shift: tuple[float, float] = (0.0, 0.0),
     ) -> np.ndarray:
-        """Coloured map at ``width``x``height``, moved by ``shift`` (fractions of the size)."""
+        """Coloured map at ``width``x``height``, moved by ``shift`` (fractions of the size).
+
+        Everything runs at the map's own resolution (move, clear the interface, colour)
+        and only the final BGRA is scaled to the window: a 1080p colour lookup and mask
+        cost about three times as much.
+        """
 
         import cv2
 
-        up = cv2.resize(class_map, (width, height), interpolation=cv2.INTER_NEAREST)
-        dx, dy = shift[0] * width, shift[1] * height
+        mh, mw = class_map.shape[:2]
+        dx, dy = shift[0] * mw, shift[1] * mh
         if abs(dx) >= 0.5 or abs(dy) >= 0.5:
             moved = np.array([[1.0, 0.0, dx], [0.0, 1.0, dy]], dtype=np.float32)
-            up = cv2.warpAffine(up, moved, (width, height), flags=cv2.INTER_NEAREST, borderValue=0)
-        bgra = self._lut[up]
+            class_map = cv2.warpAffine(
+                class_map, moved, (mw, mh), flags=cv2.INTER_NEAREST, borderValue=0
+            )
         if self._ignore_src is not None:
-            if self._ignore is None or self._ignore.shape != (height, width):
+            if self._ignore is None or self._ignore.shape != (mh, mw):
                 self._ignore = (
-                    cv2.resize(self._ignore_src, (width, height), interpolation=cv2.INTER_NEAREST)
-                    > 127
+                    cv2.resize(self._ignore_src, (mw, mh), interpolation=cv2.INTER_NEAREST) > 127
                 )
-            bgra[self._ignore] = 0
+            class_map = np.where(self._ignore, 0, class_map).astype(np.uint8)
+        bgra = self._lut[class_map]
+        if (mw, mh) != (width, height):
+            bgra = cv2.resize(bgra, (width, height), interpolation=cv2.INTER_NEAREST)
         return bgra
 
 
@@ -180,6 +194,10 @@ class ScreenOverlay:
         self._cond = threading.Condition()
         # builds the BGRA image for the current client size, on the window thread
         self._pending: Callable[[int, int], np.ndarray] | None = None
+        # the newest motion-compensated builder: repainted between model updates, each
+        # time against the newest capture, so the colours follow a pan at the window's
+        # rate instead of the model's
+        self._live: Callable[[int, int], np.ndarray] | None = None
         self._stop = False
         self._thread = threading.Thread(target=self._run, name="screen-overlay", daemon=True)
         self._thread.start()
@@ -217,11 +235,12 @@ class ScreenOverlay:
                     shift = motion.shift(seen, now)
             return painter.paint(class_map, w, h, shift)
 
-        self._submit(build)
+        self._submit(build, live=seen is not None and latest is not None and motion is not None)
 
-    def _submit(self, build: Callable[[int, int], np.ndarray]) -> None:
+    def _submit(self, build: Callable[[int, int], np.ndarray], *, live: bool = False) -> None:
         with self._cond:
             self._pending = build
+            self._live = build if live else None
             self._cond.notify()
 
     def close(self) -> None:
@@ -235,8 +254,10 @@ class ScreenOverlay:
 
         with self._cond:
             if self._pending is None and not self._stop:
-                self._cond.wait(timeout=0.05)
+                self._cond.wait(timeout=_REPAINT_S if self._live is not None else 0.05)
             pending, self._pending = self._pending, None
+            if pending is None:
+                pending = self._live  # no new map yet: repaint the last one, re-aligned
             return self._stop, pending
 
     def _run(self) -> None:  # the window thread: create, update and pump the window
