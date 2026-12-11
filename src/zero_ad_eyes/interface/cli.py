@@ -186,10 +186,12 @@ def _feed_screen_from_inference(screen: Any, config: Config, model: Any, capture
         return  # a detector without a class map (stub, classical): nothing to paint
     from zero_ad_eyes.interface.screen_overlay import CameraMotion, SegmentationPainter
 
+    schema = getattr(model, "schema", None)
     painter = SegmentationPainter(
         model.class_colors(),
         config.overlay.segmentation_alpha,
         config.overlay.segmentation_ignore_mask,
+        names=dict(schema.names) if config.overlay.legend and schema is not None else None,
     )
     latest = _newest_capture(capture) if config.overlay.motion_compensation else None
     motion = CameraMotion() if latest is not None else None

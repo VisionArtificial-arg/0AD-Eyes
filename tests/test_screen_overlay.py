@@ -54,3 +54,18 @@ def test_camera_motion_measures_a_pan_and_the_painter_follows_it() -> None:
     class_map[:, 5] = 1  # one column of class 1
     moved = SegmentationPainter(colors, 1.0).paint(class_map, 20, 10, shift=(3 / 20, 0.0))
     assert moved[0, 8, 3] == 255 and moved[0, 5, 3] == 0  # the column moved 3 px right
+
+
+def test_legend_lists_classes_on_screen_and_keeps_the_button_clear() -> None:
+    from zero_ad_eyes.interface.screen_overlay import SegmentationPainter
+
+    colors = np.array([[0, 0, 0], [255, 0, 0], [0, 255, 0]], np.uint8)
+    painter = SegmentationPainter(colors, 1.0, names={0: "unlabeled", 1: "grass", 2: "tree"})
+    class_map = np.ones((90, 160), np.uint8)
+    class_map[:30] = 2
+    bgra = painter.paint(class_map, 640, 360)
+    assert painter._classes_on_screen(class_map)[0][0] == 1  # the most common class first
+    assert int(bgra[50, 640 - 100, 3]) == 0  # the model button area is not painted
+    assert int(bgra[90, 640 - 100, 3]) > 0  # the legend panel is drawn under it
+    assert tuple(bgra[200, 10]) == (0, 0, 255, 255)  # elsewhere: class colours (grass, red)
+    assert tuple(bgra[60, 10]) == (0, 255, 0, 255)  # the top rows are tree (green)

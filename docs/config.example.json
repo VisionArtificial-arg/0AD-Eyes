@@ -96,6 +96,7 @@
     "segmentation_alpha": 0.45,
     "segmentation_ignore_mask": "src/zero_ad_eyes/interface/assets/gui_ignore_1080.png",
     "motion_compensation": true,
+    "legend": true,
     "event_palette": {
       "colors": {
         "system": [

@@ -126,6 +126,25 @@ class CameraMotion:
         return fx, fy
 
 
+# Where the in-game model button sits (mod/argos: size="100%-238 40 100%-12 68") and
+# the legend panel under it, in window pixels from the right edge and the top.
+_PANEL_FROM_RIGHT, _PANEL_RIGHT_MARGIN = 238, 12
+_BUTTON_TOP, _BUTTON_BOTTOM = 40, 68
+_LEGEND_TOP, _LEGEND_ROW = 76, 20
+_LEGEND_MAX_BOTTOM = 0.70  # stay above the bottom panels
+_LEGEND_MIN_SHARE = 0.001
+_PANEL_BGRA = (int(20 * 200 / 255), int(17 * 200 / 255), int(14 * 200 / 255), 200)
+
+
+def _button_rect(width: int) -> tuple[int, int, int, int]:
+    return (width - _PANEL_FROM_RIGHT, _BUTTON_TOP, width - _PANEL_RIGHT_MARGIN, _BUTTON_BOTTOM)
+
+
+def _clear(bgra: np.ndarray, rect: tuple[int, int, int, int]) -> None:
+    x0, y0, x1, y1 = rect
+    bgra[max(0, y0) : y1, max(0, x0) : x1] = 0
+
+
 class SegmentationPainter:
     """Colours a class map for the overlay: the class's colour at ``alpha``, premultiplied.
 
@@ -133,8 +152,20 @@ class SegmentationPainter:
     ``ignore_mask_path``) stay fully transparent: the model never learnt the interface.
     """
 
-    def __init__(self, colors_rgb: np.ndarray, alpha: float, ignore_mask_path: str = "") -> None:
+    def __init__(
+        self,
+        colors_rgb: np.ndarray,
+        alpha: float,
+        ignore_mask_path: str = "",
+        names: dict[int, str] | None = None,
+    ) -> None:
         a = int(round(alpha * 255))
+        # names given: a legend of the classes on screen, right under the in-game model
+        # button; neither the button nor the legend gets painted over
+        self._names = names
+        self._swatch = colors_rgb[:, ::-1].astype(np.uint8)  # opaque BGR per class
+        self._stats_key = 0
+        self._stats: list[tuple[int, float]] = []
         lut = np.zeros((256, 4), dtype=np.uint8)
         bgr = colors_rgb[:, ::-1].astype(np.uint16)
         lut[: len(bgr), :3] = (bgr * a // 255).astype(np.uint8)  # premultiplied
@@ -180,10 +211,55 @@ class SegmentationPainter:
                     cv2.resize(self._ignore_src, (mw, mh), interpolation=cv2.INTER_NEAREST) > 127
                 )
             class_map = np.where(self._ignore, 0, class_map).astype(np.uint8)
+        stats_source = class_map
         bgra = self._lut[class_map]
         if (mw, mh) != (width, height):
             bgra = cv2.resize(bgra, (width, height), interpolation=cv2.INTER_NEAREST)
+        if self._names is not None:
+            _clear(bgra, _button_rect(width))
+            self._draw_legend(bgra, stats_source, width, height)
         return bgra
+
+    def _classes_on_screen(self, class_map: np.ndarray) -> list[tuple[int, float]]:
+        """(class id, share of the coloured pixels), largest first; computed once per map."""
+
+        if id(class_map) != self._stats_key:
+            counts = np.bincount(class_map.ravel(), minlength=256).astype(np.float64)
+            counts[0] = 0.0  # unlabeled and the cleared interface are not coloured
+            total = counts.sum()
+            order = np.argsort(-counts)
+            self._stats = [
+                (int(c), float(counts[c] / total))
+                for c in order
+                if total > 0 and counts[c] / total >= _LEGEND_MIN_SHARE
+            ]
+            self._stats_key = id(class_map)
+        return self._stats
+
+    def _draw_legend(
+        self, bgra: np.ndarray, class_map: np.ndarray, width: int, height: int
+    ) -> None:
+        import cv2
+
+        assert self._names is not None
+        x0, y0, x1 = width - _PANEL_FROM_RIGHT, _LEGEND_TOP, width - _PANEL_RIGHT_MARGIN
+        rows = self._classes_on_screen(class_map)
+        max_rows = max(0, int((height * _LEGEND_MAX_BOTTOM - y0 - 30) // _LEGEND_ROW))
+        rows = rows[:max_rows]
+        y1 = y0 + 30 + len(rows) * _LEGEND_ROW + 6
+        bgra[y0:y1, x0:x1] = _PANEL_BGRA
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        cv2.putText(bgra, "Argos: clases en pantalla", (x0 + 8, y0 + 20), font, 0.45,
+                    (235, 235, 235, 255), 1, cv2.LINE_AA)  # fmt: skip
+        for k, (class_id, share) in enumerate(rows):
+            top = y0 + 30 + k * _LEGEND_ROW
+            b, g, r = (int(v) for v in self._swatch[class_id])
+            bgra[top + 3 : top + 17, x0 + 8 : x0 + 22] = (b, g, r, 255)
+            label = f"{self._names.get(class_id, str(class_id))}"
+            cv2.putText(bgra, label, (x0 + 30, top + 15), font, 0.45, (255, 255, 255, 255), 1,
+                        cv2.LINE_AA)  # fmt: skip
+            cv2.putText(bgra, f"{share * 100:4.1f}%", (x1 - 52, top + 15), font, 0.42,
+                        (200, 200, 200, 255), 1, cv2.LINE_AA)  # fmt: skip
 
 
 class ScreenOverlay:

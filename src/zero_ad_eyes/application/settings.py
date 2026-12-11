@@ -92,6 +92,9 @@ class OverlaySettings(BaseModel):
     # move the class map by the camera's motion since the frame the model saw (phase
     # correlation against the newest capture), so the colours do not trail a pan
     motion_compensation: bool
+    # a legend of the classes on screen under the in-game model button (overlay only,
+    # so the model never sees it); the button and the legend are never painted over
+    legend: bool
     # Event log panel (EVT-7): the newest events, top-right, coloured by origin.
     event_palette: EventOriginPalette
     event_log_lines: int = Field(ge=0)  # 0 hides the panel
