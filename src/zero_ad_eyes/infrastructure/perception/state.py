@@ -52,8 +52,12 @@ def detect_selection(
     thickness: int,
     brightness: int,
     min_fraction: float,
+    *,
+    hsv: np.ndarray | None = None,
 ) -> bool:
-    """True if a bright ring straddles the entity's border (a selection ring)."""
+    """True if a bright ring straddles the entity's border (a selection ring).
+
+    ``hsv``: the whole frame already in HSV, sliced instead of converted per entity."""
 
     image = frame.image
     h, w = image.shape[:2]
@@ -73,7 +77,10 @@ def detect_selection(
     ring[:, :band] = True
     ring[:, -band:] = True
 
-    value = cv2.cvtColor(outer, cv2.COLOR_BGR2HSV)[:, :, 2]
+    if hsv is not None:
+        value = hsv[oy0:oy1, ox0:ox1, 2]
+    else:
+        value = cv2.cvtColor(outer, cv2.COLOR_BGR2HSV)[:, :, 2]
     ring_pixels = value[ring]
     if ring_pixels.size == 0:
         return False

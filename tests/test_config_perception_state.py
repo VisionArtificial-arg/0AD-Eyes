@@ -54,6 +54,7 @@ def _perception_settings() -> PerceptionSettings:
             )
         ),
         ownership_min_fraction=0.02,
+        ownership_retry_frames=15,
         detect_resources=True,
         resource_cues=(
             ResourceCueSetting(

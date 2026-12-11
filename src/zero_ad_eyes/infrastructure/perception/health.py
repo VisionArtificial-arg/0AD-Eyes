@@ -37,6 +37,8 @@ def locate_health_bar(
     s_min: int,
     v_min: int,
     min_run: float,
+    *,
+    hsv: np.ndarray | None = None,
 ) -> ScreenBBox | None:
     """Find the health bar in the band above ``entity_bbox``.
 
@@ -57,9 +59,11 @@ def locate_health_bar(
     if x1 <= x0 or y_bot <= y_top:
         return None
 
-    band = image[y_top:y_bot, x0:x1]
-    hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
-    mask = _bright_saturated(hsv, s_min, v_min)
+    if hsv is not None:  # the whole frame already in HSV
+        band_hsv = hsv[y_top:y_bot, x0:x1]
+    else:
+        band_hsv = cv2.cvtColor(image[y_top:y_bot, x0:x1], cv2.COLOR_BGR2HSV)
+    mask = _bright_saturated(band_hsv, s_min, v_min)
     width = mask.shape[1]
     row_counts = (mask > 0).sum(axis=1)
     threshold = max(1.0, min_run * width)
@@ -85,7 +89,14 @@ def locate_health_bar(
     )
 
 
-def measure_fill(frame: Frame, bar_bbox: ScreenBBox, s_min: int, v_min: int) -> float:
+def measure_fill(
+    frame: Frame,
+    bar_bbox: ScreenBBox,
+    s_min: int,
+    v_min: int,
+    *,
+    hsv: np.ndarray | None = None,
+) -> float:
     """Fraction of the bar's columns carrying a bright pixel, clamped to [0, 1]."""
 
     image = frame.image
@@ -97,9 +108,11 @@ def measure_fill(frame: Frame, bar_bbox: ScreenBBox, s_min: int, v_min: int) -> 
     if x1 <= x0 or y1 <= y0:
         return 0.0
 
-    crop = image[y0:y1, x0:x1]
-    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    mask = _bright_saturated(hsv, s_min, v_min)
+    if hsv is not None:  # the whole frame already in HSV
+        crop_hsv = hsv[y0:y1, x0:x1]
+    else:
+        crop_hsv = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    mask = _bright_saturated(crop_hsv, s_min, v_min)
     filled_cols = int(np.count_nonzero(mask.max(axis=0)))
     total_cols = mask.shape[1]
     if total_cols == 0:
@@ -114,6 +127,8 @@ def read_health(
     s_min: int,
     v_min: int,
     min_run: float,
+    *,
+    hsv: np.ndarray | None = None,
 ) -> float | None:
     """Locate the health bar above ``entity_bbox`` and return its fill fraction.
 
@@ -122,8 +137,14 @@ def read_health(
     """
 
     bar = locate_health_bar(
-        frame, entity_bbox, max_offset=max_offset, s_min=s_min, v_min=v_min, min_run=min_run
+        frame,
+        entity_bbox,
+        max_offset=max_offset,
+        s_min=s_min,
+        v_min=v_min,
+        min_run=min_run,
+        hsv=hsv,
     )
     if bar is None:
         return None
-    return measure_fill(frame, bar, s_min=s_min, v_min=v_min)
+    return measure_fill(frame, bar, s_min=s_min, v_min=v_min, hsv=hsv)

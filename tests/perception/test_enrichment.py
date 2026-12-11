@@ -56,6 +56,7 @@ def _enricher() -> ClassicalEntityEnricher:
             )
         ),
         ownership_min_fraction=0.02,
+        ownership_retry_frames=15,
         health=HealthReadSettings(max_offset=20, s_min=60, v_min=60, min_run=0.15),
         state=StateCueSettings(
             selection=SelectionCueSettings(thickness=3, brightness=200, min_fraction=0.4),
@@ -145,3 +146,51 @@ def test_stale_entity_crop_is_not_read() -> None:
     # give it an owner it was never observed with.
     stale = _enricher().enrich((_entity(staleness=3),), _frame_with_box())
     assert stale[0].ownership is Ownership.UNKNOWN
+
+
+def test_shared_frame_hsv_gives_the_same_readings() -> None:
+    # The enricher converts the frame to HSV once and slices it; every reader must
+    # return exactly what converting its own crop gave.
+    from zero_ad_eyes.infrastructure.perception.health import read_health
+    from zero_ad_eyes.infrastructure.perception.ownership import assign_ownership
+    from zero_ad_eyes.infrastructure.perception.state import detect_selection
+
+    rng = np.random.default_rng(1)
+    image = rng.integers(0, 256, size=(90, 120, 3), dtype=np.uint8)
+    cv2.rectangle(image, (10, 10), (50, 50), BLUE, -1)
+    cv2.line(image, (12, 6), (40, 6), (40, 220, 40), 3)  # a green health bar above it
+    frame = Frame(
+        image=image, meta=FrameMeta(frame_id=3, timestamp=3.0, source="t", width=120, height=90)
+    )
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    box = ScreenBBox(x=10, y=10, width=40, height=40)
+    palette = _enricher()._ownership_palette
+    assert assign_ownership(frame, box, palette, 0.02) == assign_ownership(
+        frame, box, palette, 0.02, hsv=hsv
+    )
+    plain = read_health(frame, box, max_offset=20, s_min=60, v_min=60, min_run=0.15)
+    shared = read_health(frame, box, max_offset=20, s_min=60, v_min=60, min_run=0.15, hsv=hsv)
+    assert plain == shared
+    assert detect_selection(frame, box, 3, 200, 0.4) == detect_selection(
+        frame, box, 3, 200, 0.4, hsv=hsv
+    )
+
+
+def test_ownership_is_read_once_per_entity_and_carried() -> None:
+    # Owner read from the blue box; next frame the same (still visible) entity sits over
+    # a blank frame: the owner is carried, while health/selection are read afresh.
+    enricher = _enricher()
+    first = enricher.enrich((_entity(),), _frame_with_box())
+    assert first[0].ownership is Ownership.SELF
+    again = enricher.enrich((_entity(),), _blank_frame())
+    assert again[0].ownership is Ownership.SELF
+
+
+def test_unowned_entity_is_remeasured_only_every_retry_frames() -> None:
+    # Blank pixels give no owner; the entity is then left alone for retry-1 frames and
+    # measured again on the retry-th, which now finds the blue box.
+    enricher = _enricher()  # ownership_retry_frames=15
+    enricher.enrich((_entity(),), _blank_frame())
+    for _ in range(14):
+        assert enricher.enrich((_entity(),), _frame_with_box())[0].ownership is Ownership.UNKNOWN
+    assert enricher.enrich((_entity(),), _frame_with_box())[0].ownership is Ownership.SELF

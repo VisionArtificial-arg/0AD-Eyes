@@ -20,6 +20,8 @@ from zero_ad_eyes.domain.taxonomy import Ownership
 
 from .palette import PlayerColor, PlayerPalette
 
+_SAMPLE_PIXELS = 4096  # pixels sampled per box when estimating the colour fraction
+
 
 def _crop(image: np.ndarray, bbox: ScreenBBox) -> np.ndarray:
     h, w = image.shape[:2]
@@ -42,6 +44,8 @@ def assign_ownership(
     bbox: ScreenBBox,
     palette: PlayerPalette,
     min_fraction: float,
+    *,
+    hsv: np.ndarray | None = None,
 ) -> tuple[Ownership, float]:
     """Dominant player colour inside ``bbox`` → (ownership, coverage fraction).
 
@@ -50,11 +54,17 @@ def assign_ownership(
     than a coin-flip.
     """
 
-    crop = _crop(frame.image, bbox)
+    # ``hsv``: the whole frame already in HSV (one conversion shared by every entity).
+    crop = _crop(hsv if hsv is not None else frame.image, bbox)
     if crop.size == 0:
         return Ownership.UNKNOWN, 0.0
 
-    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    # A dominant-colour fraction needs a sample, not every pixel: large boxes (whole
+    # forests, fields, mines) are read on a regular grid of about _SAMPLE_PIXELS.
+    step = max(1, int((crop.shape[0] * crop.shape[1] / _SAMPLE_PIXELS) ** 0.5))
+    if step > 1:
+        crop = crop[::step, ::step]
+    hsv = crop if hsv is not None else cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
     total = float(crop.shape[0] * crop.shape[1])
 
     best_owner = Ownership.UNKNOWN

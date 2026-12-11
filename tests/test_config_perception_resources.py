@@ -117,6 +117,7 @@ def _perception_settings() -> PerceptionSettings:
             )
         ),
         ownership_min_fraction=0.02,
+        ownership_retry_frames=15,
         detect_resources=False,
         resource_cues=DEFAULT_CUE_SETTINGS,
         health=HealthReadSettings(max_offset=20, s_min=60, v_min=60, min_run=0.15),

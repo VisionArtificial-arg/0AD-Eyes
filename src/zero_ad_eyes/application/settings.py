@@ -227,6 +227,9 @@ class PerceptionSettings(BaseModel):
 
     ownership_palette: OwnershipPalette
     ownership_min_fraction: float = Field(ge=0.0, le=1.0)
+    # a tracked entity with no readable player colour is measured again only every this
+    # many frames (a known owner is carried for the track's life)
+    ownership_retry_frames: int = Field(ge=1)
     detect_resources: bool
     resource_cues: tuple[ResourceCueSetting, ...]
     health: HealthReadSettings

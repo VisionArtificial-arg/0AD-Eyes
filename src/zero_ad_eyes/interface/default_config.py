@@ -155,6 +155,7 @@ def _default_perception() -> PerceptionSettings:
             )
         ),
         ownership_min_fraction=0.02,
+        ownership_retry_frames=15,  # unowned things (trees, mines) stay unowned
         detect_resources=False,
         resource_cues=(
             ResourceCueSetting(

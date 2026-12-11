@@ -19,8 +19,9 @@ it does not adjudicate against confident learned values.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+
+import cv2
 
 from zero_ad_eyes.application.frames import Frame
 from zero_ad_eyes.application.settings import (
@@ -45,19 +46,17 @@ class ClassicalEntityEnricher:
         *,
         ownership_palette: PlayerPalette,
         ownership_min_fraction: float,
+        ownership_retry_frames: int,
         health: HealthReadSettings,
         state: StateCueSettings,
-        max_workers: int = 8,
     ) -> None:
         self._ownership_palette = ownership_palette
         self._ownership_min_fraction = ownership_min_fraction
+        self._ownership_retry = ownership_retry_frames
+        # entity id -> frames to wait before measuring a still-unknown owner again
+        self._owner_wait: dict[int, int] = {}
         self._health = health
         self._state = state
-        # Each entity's crop is read-only and independent of every other entity's, so
-        # this is embarrassingly parallel; cv2's colour-space/threshold calls release
-        # the GIL, so threads (not processes) already parallelise the CPU work without
-        # pickling the frame across a process boundary.
-        self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="enrich")
         # entity id -> (ownership, health) last read from that entity's own pixels
         self._last_read: dict[int, tuple[Ownership, Any]] = {}
 
@@ -68,6 +67,7 @@ class ClassicalEntityEnricher:
         return cls(
             ownership_palette=PlayerPalette.from_settings(settings.ownership_palette),
             ownership_min_fraction=settings.ownership_min_fraction,
+            ownership_retry_frames=settings.ownership_retry_frames,
             health=settings.health,
             state=settings.state,
         )
@@ -81,12 +81,19 @@ class ClassicalEntityEnricher:
         per-frame cost scales with what is visible, not with the tracker's memory.
         """
 
-        fresh = [entity for entity in entities if entity.staleness == 0]
-        if len(fresh) < 2:
-            read = [self._enrich_one(entity, frame) for entity in fresh]
-        else:
-            futures = [self._executor.submit(self._enrich_one, entity, frame) for entity in fresh]
-            read = [future.result() for future in futures]
+        # Ownership does not change while a track lives: once read for an entity it is
+        # carried, and only entities still unknown are measured again. Health and
+        # selection do change, so they are read every frame.
+        planned = [self._owner_plan(entity) for entity in entities if entity.staleness == 0]
+        # One HSV conversion of the frame, shared by every entity's three readings
+        # (each used to convert its own crops: about three conversions per entity).
+        hsv = cv2.cvtColor(frame.image, cv2.COLOR_BGR2HSV) if planned else None
+        # Sequential on purpose: per entity this is mostly Python, which the GIL
+        # serialises anyway; a thread pool only added dispatch cost (44 vs 24 ms/frame).
+        read = [self._enrich_one(entity, frame, hsv, read_owner) for entity, read_owner in planned]
+        for (_entity, read_owner), entity in zip(planned, read, strict=True):
+            if read_owner and entity.ownership is Ownership.UNKNOWN:
+                self._owner_wait[entity.entity_id] = self._ownership_retry - 1
         by_id = {entity.entity_id: entity for entity in read}
         for entity in read:
             self._last_read[entity.entity_id] = (entity.ownership, entity.health)
@@ -94,7 +101,23 @@ class ClassicalEntityEnricher:
         alive = {entity.entity_id for entity in entities}
         for entity_id in [k for k in self._last_read if k not in alive]:
             del self._last_read[entity_id]
+        for entity_id in [k for k in self._owner_wait if k not in alive]:
+            del self._owner_wait[entity_id]
         return out
+
+    def _owner_plan(self, entity: Entity) -> tuple[Entity, bool]:
+        """The entity (with its carried owner, if known) and whether to measure the owner."""
+
+        if entity.ownership is not Ownership.UNKNOWN:
+            return entity, False  # set by a more authoritative source; never overwritten
+        last = self._last_read.get(entity.entity_id)
+        if last is not None and last[0] is not Ownership.UNKNOWN:
+            return entity.model_copy(update={"ownership": last[0]}), False
+        wait = self._owner_wait.get(entity.entity_id, 0)
+        if wait > 0:
+            self._owner_wait[entity.entity_id] = wait - 1
+            return entity, False
+        return entity, True
 
     def _remembered(self, entity: Entity) -> Entity:
         """A stale entity with the attributes last read from its own pixels (fill-if-absent)."""
@@ -110,16 +133,18 @@ class ClassicalEntityEnricher:
             update["health"] = health
         return entity.model_copy(update=update) if update else entity
 
-    def _enrich_one(self, entity: Entity, frame: Frame) -> Entity:
+    def _enrich_one(
+        self, entity: Entity, frame: Frame, hsv: Any = None, read_owner: bool = True
+    ) -> Entity:
         bbox = entity.screen_bbox
         if bbox is None:
             return entity
 
         update: dict[str, Any] = {}
 
-        if entity.ownership is Ownership.UNKNOWN:
+        if read_owner and entity.ownership is Ownership.UNKNOWN:
             owner, _coverage = assign_ownership(
-                frame, bbox, self._ownership_palette, self._ownership_min_fraction
+                frame, bbox, self._ownership_palette, self._ownership_min_fraction, hsv=hsv
             )
             if owner is not Ownership.UNKNOWN:
                 update["ownership"] = owner
@@ -132,13 +157,14 @@ class ClassicalEntityEnricher:
                 s_min=self._health.s_min,
                 v_min=self._health.v_min,
                 min_run=self._health.min_run,
+                hsv=hsv,
             )
             if health is not None:
                 update["health"] = health
 
         sel = self._state.selection
         if not entity.selected and detect_selection(
-            frame, bbox, sel.thickness, sel.brightness, sel.min_fraction
+            frame, bbox, sel.thickness, sel.brightness, sel.min_fraction, hsv=hsv
         ):
             update["selected"] = True
 

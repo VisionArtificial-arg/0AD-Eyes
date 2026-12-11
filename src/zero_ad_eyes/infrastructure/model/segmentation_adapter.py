@@ -163,11 +163,15 @@ class SegmentationPerceptionModel:
         import torch
 
         tensor = self._to_input_tensor(image_bgr)
+        on_gpu = tensor.device.type == "cuda"
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16, enabled=on_gpu):
+            logits = self._model(tensor)  # (1, C, h, w); fp16 on GPU, as trained (AMP)
         with torch.no_grad():
-            logits = self._model(tensor)  # (1, C, h, w)
-            probs = torch.softmax(logits, dim=1)[0]  # (C, h, w)
-        class_map = probs.argmax(dim=0).cpu().numpy().astype(np.int32)
-        prob_map = probs.max(dim=0).values.cpu().numpy()
+            best, class_ids = torch.softmax(logits.float(), dim=1)[0].max(dim=0)
+        # The argmax and its probability are reduced on the device; only an 8-bit class
+        # map and one probability plane cross to the CPU.
+        class_map = class_ids.to(torch.uint8).cpu().numpy()
+        prob_map = best.cpu().numpy()
         return class_map, prob_map
 
     def _to_input_tensor(self, image_bgr: np.ndarray) -> torch.Tensor:
@@ -194,10 +198,13 @@ class SegmentationPerceptionModel:
         self, class_map: np.ndarray, prob_map: np.ndarray, scale_x: float, scale_y: float
     ) -> list[Detection]:
         items: list[Detection] = []
+        # One pass counts every class; classes absent from the frame (most of the 27
+        # entity groups, most of the time) are skipped without a full-map compare.
+        present = np.bincount(class_map.ravel(), minlength=256)
         for class_id in sorted(self._schema.entity_ids):
-            mask = (class_map == class_id).astype(np.uint8)
-            if not mask.any():
+            if present[class_id] < self._min_region_area:
                 continue
+            mask = (class_map == class_id).astype(np.uint8)
             count, labels, stats, _centroids = cv2.connectedComponentsWithStats(
                 mask, connectivity=8
             )
