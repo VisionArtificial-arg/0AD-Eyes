@@ -41,6 +41,7 @@ from .segmentation_classes import (  # noqa: F401  (legacy names re-exported for
     ClassSchema,
     schema_for,
 )
+from .v3_nets import V3_ARCHS, build_v3
 
 if TYPE_CHECKING:  # torch only present with the `learned` extra
     import torch
@@ -77,6 +78,8 @@ class SegmentationPerceptionModel:
         score_threshold: float = SCORE_THRESHOLD,
         min_region_area: int = MIN_REGION_AREA,
         schema: ClassSchema = LEGACY17,
+        pixel_scale: float = PIXEL_SCALE,
+        region_max_width: int | None = None,
     ) -> None:
         self._schema = schema  # what the output channels mean (legacy 17 or taxonomy 38)
         self._model = model  # a torch.nn.Module in eval mode, on ``device``
@@ -84,6 +87,10 @@ class SegmentationPerceptionModel:
         self._input_h, self._input_w = input_size
         self._score_threshold = score_threshold
         self._min_region_area = min_region_area
+        # what the network wants per 0..255 pixel: 1/255 for the from-scratch U-Nets
+        # ([0,1] input); 1.0 for the v3 nets, whose wrapper normalises itself.
+        self._pixel_scale = pixel_scale
+        self._region_max_width = region_max_width
 
     @classmethod
     def from_weights(
@@ -103,6 +110,20 @@ class SegmentationPerceptionModel:
         resolved = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         checkpoint = torch.load(Path(weights), map_location=resolved, weights_only=True)
         state = checkpoint["model_state"] if "model_state" in checkpoint else checkpoint
+        if checkpoint.get("arch") in V3_ARCHS:
+            # A train_v3.py checkpoint: pretrained encoder + its own normalising wrapper,
+            # run at the size it was evaluated at (1280x720).
+            num_classes = int(checkpoint["num_classes"])
+            net = build_v3(
+                checkpoint["arch"], num_classes=num_classes, config=checkpoint.get("config")
+            )
+            net.load_state_dict(state)
+            net.to(resolved)
+            net.eval()
+            height, width = (int(v) for v in checkpoint["image_size"])
+            kwargs["input_size"] = (height, width)
+            kwargs["pixel_scale"] = 1.0
+            return cls(net, device=resolved, schema=schema_for(num_classes), **kwargs)
         # The checkpoint says what it is: class count (→ schema), width and, for
         # dataset-v2 models, the input size it was trained at (which then wins).
         num_classes = int(state["outc.weight"].shape[0])
@@ -129,6 +150,7 @@ class SegmentationPerceptionModel:
             input_size=(settings.input_height, settings.input_width),
             score_threshold=settings.score_threshold,
             min_region_area=settings.min_region_area,
+            region_max_width=settings.region_max_width,
         )
 
     @property
@@ -140,8 +162,14 @@ class SegmentationPerceptionModel:
     def infer(self, frame: Frame, roi: ScreenBBox | None = None) -> Detections:
         source_h, source_w = frame.image.shape[:2]
         class_map, prob_map = self._predict(frame.image)
-        scale_x = source_w / self._input_w
-        scale_y = source_h / self._input_h
+        # Regions from a map reduced by an integer step (nearest: no class mixing), so a
+        # 1280x720 model map does not cost ~6x a 512x288 one to turn into detections.
+        step = 1
+        if self._region_max_width is not None and class_map.shape[1] > self._region_max_width:
+            step = -(-class_map.shape[1] // self._region_max_width)
+            class_map, prob_map = class_map[::step, ::step], prob_map[::step, ::step]
+        scale_x = source_w / self._input_w * step
+        scale_y = source_h / self._input_h * step
         items = self._detections_from_mask(class_map, prob_map, scale_x, scale_y)
         return Detections(frame_id=frame.meta.frame_id, items=tuple(items))
 
@@ -192,7 +220,7 @@ class SegmentationPerceptionModel:
             antialias=True,
             align_corners=False,
         )
-        return resized * PIXEL_SCALE
+        return resized * self._pixel_scale
 
     def _detections_from_mask(
         self, class_map: np.ndarray, prob_map: np.ndarray, scale_x: float, scale_y: float

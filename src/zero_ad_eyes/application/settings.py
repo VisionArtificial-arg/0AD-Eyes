@@ -568,6 +568,9 @@ class SegmentationModelSettings(BaseModel):
     input_width: int = Field(gt=0)
     score_threshold: float = Field(ge=0.0, le=1.0)
     min_region_area: int = Field(ge=0)
+    # regions are extracted from the class map reduced (nearest, by an integer step) to
+    # at most this width; a 1280x720 model map costs ~4x less to turn into detections
+    region_max_width: int = Field(gt=0)
 
 
 class YoloModelSettings(BaseModel):

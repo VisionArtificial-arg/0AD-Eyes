@@ -346,6 +346,7 @@ def default_config() -> Config:
             input_width=384,
             score_threshold=0.0,  # model has no confidence gate; keep all argmax blobs
             min_region_area=16,  # drop pixel-speckle blobs (seg→entity denoise)
+            region_max_width=640,  # v3 models predict at 1280x720; regions from 640x360
         ),
         yolo=YoloModelSettings(
             sidecar_path="models/yolo/sidecar.json",  # copy a training run (MOD-3) here

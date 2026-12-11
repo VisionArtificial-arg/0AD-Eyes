@@ -211,3 +211,19 @@ On this branch the live defaults target a Windows machine with an NVIDIA GPU:
   the bundled imageio-ffmpeg binary) with `record_ffmpeg_args` (default: near-lossless
   `h264_nvenc`), because a CPU codec cannot keep up with 1080p at 30 fps. Set it to
   `"opencv"` to use `record_fourcc` (e.g. lossless `FFV1`) instead.
+
+## v3 segmentation models (branch `feat/v3-models`)
+
+`segmentation.weights_path` also accepts the checkpoints trained by 0A.DData's
+`train_v3.py` (`arch` = `unet_r34` or `segformer_b2`). They need the `v3` extra
+(`uv sync --extra gpu --extra v3`). A v3 checkpoint sets its own input size (1280x720)
+and normalisation, so `input_height`/`input_width` are ignored for it.
+
+`segmentation.region_max_width` (default 640) is the widest class map the adapter turns
+into detections: a larger map is reduced by an integer step (nearest neighbour) first,
+because extracting regions from a full 1280x720 map cost about 40 ms a frame.
+
+```bash
+ZAE_SEGMENTATION__WEIGHTS_PATH=D:/0ad_dataset/v3/unet_r34/best.pt \
+  uv run --extra gpu --extra v3 zero-ad-eyes run --live --detector learned
+```

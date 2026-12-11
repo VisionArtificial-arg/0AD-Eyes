@@ -26,6 +26,9 @@ gpu = ["torch>=2.2", "torchvision"]
 # so torch comes from the matching index: `uv sync --extra cpu --extra yolo`.
 # Ultralytics is AGPL-3.0.
 yolo = ["ultralytics>=8.3,<9"]
+# The v3 segmentation models (U-Net + ResNet34, SegFormer-B2) trained by 0A.DData's
+# train_v3.py. Combine with cpu or gpu: `uv sync --extra gpu --extra v3`.
+v3 = ["segmentation-models-pytorch>=0.3", "transformers>=4.40"]
 
 [tool.uv.sources]
 # Route torch to the CPU or CUDA wheel index depending on which extra is selected.

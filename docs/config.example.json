@@ -539,7 +539,8 @@
     "input_height": 288,
     "input_width": 384,
     "score_threshold": 0.0,
-    "min_region_area": 16
+    "min_region_area": 16,
+    "region_max_width": 640
   },
   "yolo": {
     "sidecar_path": "models/yolo/sidecar.json",
