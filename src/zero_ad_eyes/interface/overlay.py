@@ -60,6 +60,7 @@ class OverlayVideoSink:
         show: bool = False,
         window_name: str = "0AD-Eyes overlay",
         writer_factory: Callable[[str, int, float, tuple[int, int]], Any] | None = None,
+        on_screen: Callable[[Any, Any], None] | None = None,
     ) -> None:
         if fps <= 0.0:
             raise ValueError("fps must be positive")
@@ -70,6 +71,8 @@ class OverlayVideoSink:
         self._show = show
         self._window_name = window_name
         self._writer_factory = writer_factory
+        # (captured frame, annotated frame) -> e.g. the live window over the game
+        self._on_screen = on_screen
         self._writer: Any | None = None
         self._event_log = EventLog(
             lines=settings.event_log_lines, hold_frames=settings.event_log_hold_frames
@@ -91,6 +94,8 @@ class OverlayVideoSink:
         )
         self._write(annotated)
         self._display(annotated)
+        if self._on_screen is not None:
+            self._on_screen(frame.image, annotated)
 
     def _write(self, annotated: Any) -> None:
         if self._video_path is None:

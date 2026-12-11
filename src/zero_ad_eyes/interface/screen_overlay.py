@@ -1,0 +1,228 @@
+"""The live overlay drawn on top of the game window (Windows branch).
+
+``ScreenOverlay`` owns a borderless, always-on-top, click-through *layered* window that
+sits exactly over the game's client area and shows what the overlay annotator drew, with
+per-pixel alpha: where the annotated frame equals the captured one the window is fully
+transparent, so the player sees the live game through it and plays as usual (clicks pass
+through to the game).
+
+It never contaminates what the model sees: capture reads the game window's own pixels
+(Windows Graphics Capture), which never include windows above it, and the overlay is
+also marked ``WDA_EXCLUDEFROMCAPTURE``. It hides while the game is not the foreground
+window, so it does not float over other applications.
+
+All Win32 work happens on one dedicated thread (a layered window must be updated from
+the thread that created it, and that thread must pump its messages); ``show`` only hands
+over the newest pair of images and returns at once, so the pipeline is never blocked.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import threading
+from ctypes import wintypes
+from typing import Any
+
+import numpy as np
+
+_WS_POPUP = 0x80000000
+_EX_STYLE = (
+    0x00080000  # WS_EX_LAYERED: per-pixel alpha via UpdateLayeredWindow
+    | 0x00000020  # WS_EX_TRANSPARENT: mouse clicks go through to the game
+    | 0x00000008  # WS_EX_TOPMOST
+    | 0x00000080  # WS_EX_TOOLWINDOW: no taskbar button
+    | 0x08000000  # WS_EX_NOACTIVATE: never takes focus from the game
+)
+_SW_HIDE, _SW_SHOWNOACTIVATE = 0, 4
+_ULW_ALPHA = 0x02
+_AC_SRC_OVER, _AC_SRC_ALPHA = 0x00, 0x01
+_WDA_EXCLUDEFROMCAPTURE = 0x11
+_PM_REMOVE = 0x0001
+_HWND_TOPMOST = -1
+_SWP_KEEP = 0x0001 | 0x0002 | 0x0010  # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+
+
+class _BLENDFUNCTION(ctypes.Structure):
+    _fields_ = [
+        ("BlendOp", ctypes.c_ubyte),
+        ("BlendFlags", ctypes.c_ubyte),
+        ("SourceConstantAlpha", ctypes.c_ubyte),
+        ("AlphaFormat", ctypes.c_ubyte),
+    ]
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD),
+        ("biWidth", wintypes.LONG),
+        ("biHeight", wintypes.LONG),
+        ("biPlanes", wintypes.WORD),
+        ("biBitCount", wintypes.WORD),
+        ("biCompression", wintypes.DWORD),
+        ("biSizeImage", wintypes.DWORD),
+        ("biXPelsPerMeter", wintypes.LONG),
+        ("biYPelsPerMeter", wintypes.LONG),
+        ("biClrUsed", wintypes.DWORD),
+        ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+def overlay_bgra(frame_bgr: np.ndarray, annotated_bgr: np.ndarray) -> np.ndarray:
+    """Premultiplied BGRA: the annotator's pixels opaque, everything else transparent."""
+
+    drawn = np.any(annotated_bgr != frame_bgr, axis=2)
+    out = np.zeros((*annotated_bgr.shape[:2], 4), dtype=np.uint8)
+    out[drawn, :3] = annotated_bgr[drawn]  # alpha 255 there, so premultiplied == itself
+    out[drawn, 3] = 255
+    return out
+
+
+class ScreenOverlay:
+    """A click-through, per-pixel-alpha window kept over the game's client area."""
+
+    def __init__(self, window_title: str) -> None:
+        self._title = window_title
+        self._cond = threading.Condition()
+        self._pending: tuple[Any, Any] | None = None
+        self._stop = False
+        self._thread = threading.Thread(target=self._run, name="screen-overlay", daemon=True)
+        self._thread.start()
+
+    def show(self, frame_bgr: Any, annotated_bgr: Any) -> None:
+        """Hand over the newest frame and its annotation (older ones are dropped)."""
+
+        with self._cond:
+            self._pending = (frame_bgr, annotated_bgr)
+            self._cond.notify()
+
+    def close(self) -> None:
+        with self._cond:
+            self._stop = True
+            self._cond.notify()
+        self._thread.join(timeout=2.0)
+
+    def _next(self) -> tuple[bool, tuple[Any, Any] | None]:
+        """(stop?, the newest pending pair) after waiting briefly for one."""
+
+        with self._cond:
+            if self._pending is None and not self._stop:
+                self._cond.wait(timeout=0.05)
+            pending, self._pending = self._pending, None
+            return self._stop, pending
+
+    def _run(self) -> None:  # the window thread: create, update and pump the window
+        from zero_ad_eyes.infrastructure.acquisition.screen import (
+            _win32_client_region,
+            _win32_is_foreground,
+        )
+
+        win = _Win32Layered()
+        visible = False
+        try:
+            while True:
+                win.pump()
+                stop, pending = self._next()
+                if stop:
+                    return
+                try:
+                    region = (
+                        _win32_client_region(self._title)
+                        if _win32_is_foreground(self._title)
+                        else None
+                    )
+                except OSError:
+                    region = None
+                if region is None or region.width <= 0:
+                    if visible:
+                        win.hide()
+                        visible = False
+                    continue
+                if pending is None:
+                    continue
+                win.update(overlay_bgra(*pending), region.left, region.top)
+                if not visible:
+                    win.show()
+                    visible = True
+        finally:
+            win.destroy()
+
+
+class _Win32Layered:
+    """The raw Win32 layered window; every call must come from the creating thread."""
+
+    def __init__(self) -> None:
+        self._user32 = user32 = ctypes.windll.user32
+        self._gdi32 = gdi32 = ctypes.windll.gdi32
+        kernel32 = ctypes.windll.kernel32
+        user32.CreateWindowExW.restype = wintypes.HWND
+        user32.GetDC.restype = wintypes.HDC
+        gdi32.CreateCompatibleDC.restype = wintypes.HDC
+        gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+        gdi32.SelectObject.restype = wintypes.HGDIOBJ
+        kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+        # The predefined STATIC class needs no window procedure of our own.
+        self._hwnd = user32.CreateWindowExW(
+            _EX_STYLE, "STATIC", "Argos overlay", _WS_POPUP, 0, 0, 1, 1,
+            None, None, kernel32.GetModuleHandleW(None), None,
+        )  # fmt: skip
+        if not self._hwnd:
+            raise OSError("could not create the overlay window")
+        user32.SetWindowDisplayAffinity(self._hwnd, _WDA_EXCLUDEFROMCAPTURE)
+        self._screen_dc = user32.GetDC(None)
+        self._mem_dc = gdi32.CreateCompatibleDC(self._screen_dc)
+        self._bitmap: Any = None
+        self._old: Any = None
+        self._bits = ctypes.c_void_p()
+        self._size = (0, 0)
+        self._blend = _BLENDFUNCTION(_AC_SRC_OVER, 0, 255, _AC_SRC_ALPHA)
+        self._msg = wintypes.MSG()
+
+    def pump(self) -> None:
+        msg = ctypes.byref(self._msg)
+        while self._user32.PeekMessageW(msg, None, 0, 0, _PM_REMOVE):
+            self._user32.TranslateMessage(msg)
+            self._user32.DispatchMessageW(msg)
+
+    def update(self, bgra: np.ndarray, left: int, top: int) -> None:
+        h, w = bgra.shape[:2]
+        if (w, h) != self._size:  # (re)allocate the 32-bit top-down DIB the window reads
+            self._free_bitmap()
+            header = _BITMAPINFOHEADER(
+                ctypes.sizeof(_BITMAPINFOHEADER), w, -h, 1, 32, 0, 0, 0, 0, 0, 0
+            )
+            self._bitmap = self._gdi32.CreateDIBSection(
+                self._mem_dc, ctypes.byref(header), 0, ctypes.byref(self._bits), None, 0
+            )
+            self._old = self._gdi32.SelectObject(self._mem_dc, self._bitmap)
+            self._size = (w, h)
+        ctypes.memmove(self._bits, np.ascontiguousarray(bgra).ctypes.data, w * h * 4)
+        self._user32.UpdateLayeredWindow(
+            self._hwnd,
+            self._screen_dc,
+            ctypes.byref(wintypes.POINT(left, top)),
+            ctypes.byref(wintypes.SIZE(w, h)),
+            self._mem_dc,
+            ctypes.byref(wintypes.POINT(0, 0)),
+            0,
+            ctypes.byref(self._blend),
+            _ULW_ALPHA,
+        )
+
+    def show(self) -> None:
+        self._user32.ShowWindow(self._hwnd, _SW_SHOWNOACTIVATE)
+        self._user32.SetWindowPos(self._hwnd, _HWND_TOPMOST, 0, 0, 0, 0, _SWP_KEEP)
+
+    def hide(self) -> None:
+        self._user32.ShowWindow(self._hwnd, _SW_HIDE)
+
+    def _free_bitmap(self) -> None:
+        if self._bitmap is not None:
+            self._gdi32.SelectObject(self._mem_dc, self._old)
+            self._gdi32.DeleteObject(self._bitmap)
+            self._bitmap = None
+
+    def destroy(self) -> None:
+        self._free_bitmap()
+        self._gdi32.DeleteDC(self._mem_dc)
+        self._user32.ReleaseDC(None, self._screen_dc)
+        self._user32.DestroyWindow(self._hwnd)

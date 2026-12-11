@@ -1046,13 +1046,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                     ) -> Any:
                         return ffmpeg_factory(path, "", fps, size)
 
+                screen = None
+                if args.overlay and sys.platform == "win32":
+                    # Draw over the game itself: a click-through layered window on top of
+                    # its client area, instead of a separate OpenCV window.
+                    from zero_ad_eyes.interface.screen_overlay import ScreenOverlay
+
+                    screen = ScreenOverlay(config.acquisition.window_title)
+                    closers.append(screen)
                 overlay_output = OverlayVideoSink(
                     settings=config.overlay,
                     video_path=overlay_path,
                     fps=config.acquisition.live_fps,
                     fourcc=config.acquisition.record_fourcc,
-                    show=args.overlay,
+                    show=args.overlay and screen is None,
                     writer_factory=overlay_writer,
+                    on_screen=screen.show if screen is not None else None,
                 )
             pipeline = _build_live_pipeline(
                 detector=args.detector,
