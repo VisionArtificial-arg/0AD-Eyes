@@ -301,10 +301,30 @@ def default_config() -> Config:
             image_extensions=(".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"),
             live_monitor=1,
             live_fps=30.0,
-            record_fourcc="FFV1",  # lossless: --record footage feeds #2 real-frame metrics
-            record_container=".mkv",  # FFV1's native container; readable by VideoFileSource
-            capture_backend="mss",  # X11 default; wayland/portal (Wayland) or window (Windows)
-            window_title="0 A.D.",  # capture_backend="window": substring of the game window title
+            record_fourcc="FFV1",  # record_encoder="opencv": lossless FFV1
+            record_container=".mkv",  # readable by VideoFileSource
+            # Windows branch: ffmpeg encodes on the GPU (NVENC, near-lossless constant QP) so
+            # a 1080p30 recording keeps up; FFV1 on the CPU cannot at that rate.
+            record_encoder="ffmpeg",
+            record_ffmpeg_path="",  # "" = the imageio-ffmpeg binary (ships NVENC)
+            record_ffmpeg_args=(
+                "-c:v",
+                "h264_nvenc",
+                "-preset",
+                "p4",
+                "-tune",
+                "hq",
+                "-rc",
+                "constqp",
+                "-qp",
+                "16",
+                "-pix_fmt",
+                "yuv420p",
+            ),
+            live_decoupled=True,  # capture+record at live_fps; the pipeline takes the newest frame
+            capture_backend="wgc",  # Windows Graphics Capture of the game window
+            wgc_cursor=False,  # the training frames carry no cursor
+            window_title="0 A.D.",  # window/wgc backends: substring of the game window title
             wayland_capture_command=("grim", "-"),  # wlroots/Hyprland; overridable per machine
             portal_source_type="window",  # portal backend: capture a specific window
             portal_cursor="embedded",  # draw the cursor into the captured frame

@@ -105,7 +105,7 @@ bool, `"--psm 6"` → string).
 | `calibration` | HUD region `ratios`, UI-scale bounds, self-check thresholds, `persist_profiles` (EPIC B; B3 cross-session reuse) |
 | `perf` | NF1/NF2 targets (`latency_target_ms`, `throughput_target_fps`) |
 | `pipeline` | `recalibrate_interval` (frames between B4 self-checks) |
-| `acquisition` | offline replay (`offline_fps`, `image_extensions`) + live capture (`live_monitor`, `live_fps`) |
+| `acquisition` | offline replay (`offline_fps`, `image_extensions`) + live capture (`live_monitor`, `live_fps`, `capture_backend`, `wgc_cursor`, `live_decoupled`) + `--record` encoding (`record_encoder`, `record_fourcc`, `record_ffmpeg_path`, `record_ffmpeg_args`) |
 | `geometry` | camera projection (`camera_error_tolerance`) + fusion (`fusion_agreement_scale`, `fusion_match_radius`) |
 
 ## Recipes
@@ -197,3 +197,17 @@ save_config(default_config(), "my.json")  # then delete everything you don't wan
   carry world positions. The deep calibration anchor/agreement constants remain structural.
 - The offline pipeline applies **no preprocessing by default**; `preprocessing`
   parameterises the HUD/scene chain factories for when a chain is enabled.
+
+## Windows capture (branch `win/capture-30fps`)
+
+On this branch the live defaults target a Windows machine with an NVIDIA GPU:
+
+- `capture_backend = "wgc"` captures the 0 A.D. window with Windows Graphics Capture: the
+  window's own pixels, even when another window covers part of it, and never any window
+  drawn on top of it. `wgc_cursor` adds the mouse cursor (off: training frames have none).
+- `live_decoupled = true` grabs (and records) on a background thread at `live_fps`; the
+  pipeline always takes the newest frame, so a slow model drops frames instead of lagging.
+- `record_encoder = "ffmpeg"` pipes raw frames to ffmpeg (`record_ffmpeg_path`, empty for
+  the bundled imageio-ffmpeg binary) with `record_ffmpeg_args` (default: near-lossless
+  `h264_nvenc`), because a CPU codec cannot keep up with 1080p at 30 fps. Set it to
+  `"opencv"` to use `record_fourcc` (e.g. lossless `FFV1`) instead.

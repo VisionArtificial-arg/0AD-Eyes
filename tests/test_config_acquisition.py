@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from zero_ad_eyes.infrastructure.acquisition import ImageFolderSource, ScreenCaptureSource
+from zero_ad_eyes.infrastructure.acquisition import (
+    ImageFolderSource,
+    ScreenCaptureSource,
+    ThreadedFrameSource,
+)
 from zero_ad_eyes.infrastructure.config import load_config
 from zero_ad_eyes.interface.cli import _offline_source
 from zero_ad_eyes.interface.default_config import default_config
@@ -17,7 +21,11 @@ def test_defaults_match_historical() -> None:
     assert a.image_extensions == (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff")
     assert (a.live_monitor, a.live_fps) == (1, 30.0)
     assert (a.record_fourcc, a.record_container) == ("FFV1", ".mkv")
-    assert a.capture_backend == "mss"
+    # Windows branch: GPU-encoded recording, decoupled capture of the game window via WGC.
+    assert (a.record_encoder, a.record_ffmpeg_path) == ("ffmpeg", "")
+    assert "h264_nvenc" in a.record_ffmpeg_args
+    assert a.live_decoupled is True
+    assert (a.capture_backend, a.wgc_cursor) == ("wgc", False)
     assert a.wayland_capture_command == ("grim", "-")
     assert (a.portal_source_type, a.portal_cursor) == ("window", "embedded")
     assert a.portal_helper_python == "/usr/bin/python"
@@ -56,7 +64,9 @@ def test_build_live_pipeline_wires_live_source_and_fuser() -> None:
     pipeline = _build_live_pipeline(config=default_config(), max_frames=2)
 
     assert isinstance(pipeline, PerceptionPipeline)
-    assert isinstance(pipeline._source, ScreenCaptureSource)
+    # live_decoupled: capture runs on its own thread behind a newest-frame buffer
+    assert isinstance(pipeline._source, ThreadedFrameSource)
+    assert isinstance(pipeline._source._source, ScreenCaptureSource)
     assert pipeline._fuser is not None
 
 
@@ -69,8 +79,11 @@ def test_record_path_wraps_live_source_in_video_recorder(tmp_path: Path) -> None
     out = tmp_path / "live.mkv"
     pipeline = _build_live_pipeline(config=default_config(), max_frames=2, record_path=out)
 
-    assert isinstance(pipeline._source, VideoFrameRecorder)
-    assert pipeline._source.out_path == out
+    # the recorder sits on the capture thread, so it records every captured frame
+    assert isinstance(pipeline._source, ThreadedFrameSource)
+    recorder = pipeline._source._source
+    assert isinstance(recorder, VideoFrameRecorder)
+    assert recorder.out_path == out
 
 
 def test_overlay_output_wraps_live_source_and_sink() -> None:

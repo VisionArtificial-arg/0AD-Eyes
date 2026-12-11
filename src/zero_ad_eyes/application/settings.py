@@ -495,8 +495,18 @@ class AcquisitionSettings(BaseModel):
     live_fps: float = Field(gt=0.0)  # live-capture target pacing
     record_fourcc: str = Field(min_length=1)  # cv2 FOURCC for --record (e.g. "FFV1" lossless)
     record_container: str = Field(min_length=1)  # recording file suffix (e.g. ".mkv")
-    # X11/mss, grim, portal+PipeWire, or Windows named-window
-    capture_backend: Literal["mss", "wayland", "portal", "window"]
+    # who encodes --record: OpenCV's VideoWriter (record_fourcc) or an ffmpeg subprocess
+    # fed raw frames over a pipe (record_ffmpeg_args, e.g. NVENC on the GPU)
+    record_encoder: Literal["opencv", "ffmpeg"]
+    record_ffmpeg_path: str  # ffmpeg executable; "" = the imageio-ffmpeg bundled binary
+    record_ffmpeg_args: tuple[str, ...] = Field(min_length=1)  # output codec args for ffmpeg
+    # capture + record on a background thread at live_fps, the pipeline taking the newest
+    # frame (stale ones dropped); False = the pipeline pulls each grab itself
+    live_decoupled: bool
+    # X11/mss, grim, portal+PipeWire, Windows named-window scrape, or Windows Graphics
+    # Capture of the game window (wgc)
+    capture_backend: Literal["mss", "wayland", "portal", "window", "wgc"]
+    wgc_cursor: bool  # wgc backend: draw the mouse cursor into the captured frame
     # substring of the target window's title, used when capture_backend="window" (Windows:
     # locate the window each grab and scrape its client rect with mss; needs pywin32).
     window_title: str = Field(min_length=1)

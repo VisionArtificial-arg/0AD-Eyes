@@ -331,7 +331,8 @@ class ScreenCaptureSource:
         ``capture_backend``: the default ``mss`` (X11) is built lazily in ``__init__``;
         ``wayland`` builds a :class:`WaylandGrabber` from ``wayland_capture_command``;
         ``portal`` builds a ``PortalPipeWireGrabber`` (window/screen capture via
-        xdg-desktop-portal + PipeWire). An explicitly injected ``grabber`` overrides
+        xdg-desktop-portal + PipeWire); ``wgc`` builds a ``WgcGrabber`` (Windows Graphics
+        Capture of the game window). An explicitly injected ``grabber`` overrides
         the backend selection (tests).
         """
 
@@ -339,6 +340,10 @@ class ScreenCaptureSource:
             grabber = WaylandGrabber(settings.wayland_capture_command, region)
         elif grabber is None and settings.capture_backend == "window":
             grabber = WindowRegionGrabber(settings.window_title)
+        elif grabber is None and settings.capture_backend == "wgc":
+            from .wgc import WgcGrabber
+
+            grabber = WgcGrabber(settings.window_title, cursor=settings.wgc_cursor)
         elif grabber is None and settings.capture_backend == "portal":
             from .portal import PortalPipeWireGrabber
 

@@ -79,10 +79,20 @@ def test_from_settings_selects_wayland_backend() -> None:
     assert isinstance(source._grabber, WaylandGrabber)
 
 
-def test_from_settings_defaults_to_mss_backend() -> None:
-    source = ScreenCaptureSource.from_settings(default_config().acquisition)
+def test_from_settings_mss_backend_builds_mss_grabber() -> None:
+    # The Windows branch defaults to wgc; the mss backend is still one setting away.
+    settings = default_config().acquisition.model_copy(update={"capture_backend": "mss"})
+    source = ScreenCaptureSource.from_settings(settings)
 
     assert isinstance(source._grabber, MssGrabber)
+
+
+def test_from_settings_defaults_to_wgc_backend_on_windows_branch() -> None:
+    from zero_ad_eyes.infrastructure.acquisition.wgc import WgcGrabber
+
+    source = ScreenCaptureSource.from_settings(default_config().acquisition)
+
+    assert isinstance(source._grabber, WgcGrabber)
 
 
 def test_injected_grabber_overrides_backend_selection() -> None:

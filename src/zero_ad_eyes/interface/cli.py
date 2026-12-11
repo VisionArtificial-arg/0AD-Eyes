@@ -256,6 +256,12 @@ def _build_live_pipeline(
     source: FrameSource = ScreenCaptureSource.from_settings(cfg.acquisition, max_frames=max_frames)
     if record_path is not None:
         source = VideoFrameRecorder.from_settings(source, record_path, cfg.acquisition)
+    if cfg.acquisition.live_decoupled:
+        # Capture (and record) on a background thread at live_fps; a buffer of one keeps
+        # only the newest frame, so a slower pipeline never lags behind the game.
+        from zero_ad_eyes.infrastructure.acquisition import ThreadedFrameSource
+
+        source = ThreadedFrameSource(source, maxsize=1)
     output_sink = sink
     if overlay_output is not None:
         observed = _LatestFrameSource(source)
@@ -593,6 +599,7 @@ def _run_bench(
     height: int,
     warmup: int,
     config: Config,
+    read_hud: bool = True,
 ) -> int:
     """T6 perf harness. Honest like eval: on the stub/classical path the latency is
     provisional (the learned inference that dominates NF1 is absent), so it reports
@@ -603,7 +610,7 @@ def _run_bench(
     timings = StageTimings()
     if recording is not None:
         pipeline = _build_offline_pipeline(
-            recording, detector=detector, profiler=timings, config=config
+            recording, detector=detector, profiler=timings, config=config, read_hud=read_hud
         )
     else:
         source = _synthetic_source(frames, width, height)
@@ -861,6 +868,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     bench.add_argument(
         "--config", default=None, help="path to a JSON config file (NF7); env ZAE_* overrides it"
     )
+    bench.add_argument(
+        "--no-hud",
+        action="store_true",
+        help="--recording: skip the OCR HUD reader, as live `run --no-hud` does",
+    )
 
     config_cmd = sub.add_parser(
         "config", help="generate / inspect / validate the config file (NF7)"
@@ -1045,6 +1057,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             height=args.height,
             warmup=args.warmup,
             config=_load_config(args.config),
+            read_hud=not args.no_hud,
         )
 
     if args.command == "config":

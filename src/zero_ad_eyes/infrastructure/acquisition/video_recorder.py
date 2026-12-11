@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import cv2
+import numpy as np
 
 from zero_ad_eyes.application.frames import Frame
 from zero_ad_eyes.application.ports import FrameSource
@@ -53,6 +54,88 @@ class VideoSink(Protocol):
 
 # (path, fourcc, fps, (width, height)) -> an open video sink.
 VideoSinkFactory = Callable[[str, str, float, tuple[int, int]], VideoSink]
+
+# argv -> a process whose stdin takes raw frames (injected so the sink is testable).
+ProcessFactory = Callable[[list[str]], Any]
+
+
+def bundled_ffmpeg() -> str:
+    """The ffmpeg binary shipped by imageio-ffmpeg (Windows branch dependency)."""
+
+    import imageio_ffmpeg
+
+    return str(imageio_ffmpeg.get_ffmpeg_exe())
+
+
+class FfmpegVideoSink:
+    """A ``VideoSink`` that pipes raw BGR frames into an ffmpeg subprocess.
+
+    OpenCV's writer encodes on the calling thread; at 1080p30 a CPU codec such as FFV1
+    cannot keep up with live capture. Handing raw frames to ffmpeg moves the encode to
+    another process (and, with ``h264_nvenc``, to the GPU), so writing a frame costs one
+    pipe write. The output codec is whatever ``codec_args`` say (config:
+    ``acquisition.record_ffmpeg_args``).
+    """
+
+    def __init__(
+        self,
+        path: str,
+        fps: float,
+        size: tuple[int, int],
+        codec_args: tuple[str, ...],
+        *,
+        ffmpeg: str,
+        spawn: ProcessFactory | None = None,
+    ) -> None:
+        width, height = size
+        argv = [
+            ffmpeg, "-y", "-loglevel", "error",
+            "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}", "-r", f"{fps:g}",
+            "-i", "-", *codec_args, path,
+        ]  # fmt: skip
+        self._size = size
+        self._proc: Any | None = None
+        try:
+            self._proc = (spawn or _spawn_ffmpeg)(argv)
+        except OSError:
+            self._proc = None
+
+    def isOpened(self) -> bool:  # noqa: N802 - mirrors cv2's method name
+        return self._proc is not None and self._proc.poll() is None
+
+    def write(self, image: Any) -> None:
+        if self._proc is None:
+            return
+        frame = np.ascontiguousarray(image)
+        if frame.ndim == 3 and frame.shape[2] == 4:
+            frame = np.ascontiguousarray(frame[:, :, :3])
+        if (frame.shape[1], frame.shape[0]) != self._size:  # the window was resized
+            frame = cv2.resize(frame, self._size, interpolation=cv2.INTER_AREA)
+        self._proc.stdin.write(frame.tobytes())
+
+    def release(self) -> None:
+        if self._proc is None:
+            return
+        try:
+            self._proc.stdin.close()
+        finally:
+            self._proc.wait()
+            self._proc = None
+
+
+def _spawn_ffmpeg(argv: list[str]) -> Any:
+    import subprocess
+
+    return subprocess.Popen(argv, stdin=subprocess.PIPE)
+
+
+def ffmpeg_sink_factory(codec_args: tuple[str, ...], ffmpeg: str = "") -> VideoSinkFactory:
+    """A ``VideoSinkFactory`` writing through ffmpeg (``ffmpeg=""``: the bundled binary)."""
+
+    def factory(path: str, _fourcc: str, fps: float, size: tuple[int, int]) -> VideoSink:
+        return FfmpegVideoSink(path, fps, size, codec_args, ffmpeg=ffmpeg or bundled_ffmpeg())
+
+    return factory
 
 
 class VideoFrameRecorder:
@@ -88,6 +171,10 @@ class VideoFrameRecorder:
         from ``live_fps``. The ``path`` is a composition-root concern (like the
         ``--recording`` input paths), not a tuning default, so it stays an argument."""
 
+        if writer_factory is None and settings.record_encoder == "ffmpeg":
+            writer_factory = ffmpeg_sink_factory(
+                settings.record_ffmpeg_args, settings.record_ffmpeg_path
+            )
         return cls(
             source,
             path,

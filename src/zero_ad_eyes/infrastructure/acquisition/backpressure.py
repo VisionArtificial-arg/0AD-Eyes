@@ -93,12 +93,21 @@ class ThreadedFrameSource:
 
     def frames(self) -> Iterator[Frame]:
         buffer = BoundedFrameBuffer(self._maxsize)
+        stop = threading.Event()
 
         def _produce() -> None:
+            frames = self._source.frames()
             try:
-                for frame in self._source.frames():
+                for frame in frames:
+                    if stop.is_set():
+                        break
                     buffer.put(frame)
             finally:
+                # Close the wrapped generator here, on its own thread, so its cleanup runs
+                # now (a recorder finalises its file and manifest) and not at GC time.
+                close = getattr(frames, "close", None)
+                if close is not None:
+                    close()
                 buffer.close()
 
         producer = threading.Thread(target=_produce, daemon=True)
@@ -111,5 +120,8 @@ class ThreadedFrameSource:
                 assert isinstance(item, Frame)
                 yield item
         finally:
+            # The consumer stopped (done, interrupted or errored): an endless live source
+            # would otherwise keep producing and this join would never return.
+            stop.set()
             producer.join()
             self._dropped = buffer.dropped
